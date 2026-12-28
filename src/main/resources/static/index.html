@@ -75,18 +75,184 @@
 
         .container { max-width: 950px; margin: 0 auto; position: relative; z-index: 10; }
 
-        header { text-align: center; margin-bottom: 25px; }
+        header.dashboard-navbar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 16px;
+            width: 100%;
+            padding: 16px 24px;
+            margin-bottom: 26px;
+            box-sizing: border-box;
+            text-align: left;
+            border-radius: 16px;
+            border: 1px solid rgba(6, 182, 212, 0.14);
+            border-bottom: 1px solid rgba(6, 182, 212, 0.22);
+            background: rgba(2, 6, 23, 0.62);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.35);
+        }
 
-        h1 {
+        .brand-group {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            min-width: 0;
+        }
+
+        .brand-title-row {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 10px;
+        }
+
+        .brand-title-row h1 {
             font-family: 'Space Grotesk', sans-serif;
-            font-size: 3.5rem;
+            font-size: clamp(1.65rem, 3vw, 2.35rem);
             background: linear-gradient(135deg, #06b6d4, #3b82f6, #a855f7);
             -webkit-background-clip: text;
+            background-clip: text;
             -webkit-text-fill-color: transparent;
-            margin: 0 0 10px 0;
+            margin: 0;
             font-weight: 700;
-            letter-spacing: -2px;
-            text-shadow: 0 0 30px rgba(59, 130, 246, 0.4);
+            letter-spacing: -1px;
+            line-height: 1.1;
+            text-shadow: none;
+            white-space: nowrap;
+        }
+
+        .edition-badge {
+            display: inline-flex;
+            align-items: center;
+            font-size: 0.66rem;
+            font-weight: 700;
+            letter-spacing: 0.09em;
+            text-transform: uppercase;
+            color: #67e8f9;
+            background: rgba(6, 182, 212, 0.12);
+            border: 1px solid rgba(34, 211, 238, 0.38);
+            border-radius: 999px;
+            padding: 3px 9px;
+            white-space: nowrap;
+            box-shadow: 0 0 12px rgba(34, 211, 238, 0.18);
+        }
+
+        .brand-subtitle {
+            color: var(--text-muted);
+            font-family: 'Inter', sans-serif;
+            font-size: 0.85rem;
+            margin: 0;
+            line-height: 1.4;
+        }
+
+        /* Unified Glassmorphic User + Logout Pill */
+        .user-session-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 10px;
+            padding: 6px 12px 6px 8px;
+            border-radius: 999px;
+            background: rgba(15, 23, 42, 0.82);
+            border: 1px solid rgba(6, 182, 212, 0.28);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            box-shadow: 0 0 15px rgba(34, 211, 238, 0.08);
+            flex-shrink: 0;
+            max-width: 100%;
+            transition: border-color 0.2s ease, box-shadow 0.2s ease;
+        }
+
+        .user-session-pill:hover {
+            border-color: rgba(34, 211, 238, 0.45);
+            box-shadow: 0 0 20px rgba(34, 211, 238, 0.16);
+        }
+
+        .user-avatar-wrap {
+            position: relative;
+            width: 26px;
+            height: 26px;
+            flex-shrink: 0;
+        }
+
+        .user-avatar-circle {
+            width: 26px;
+            height: 26px;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 0.72rem;
+            font-weight: 700;
+            color: #e2e8f0;
+            background: linear-gradient(135deg, #06b6d4, #6366f1);
+            text-transform: uppercase;
+            user-select: none;
+        }
+
+        .user-online-dot {
+            position: absolute;
+            right: -1px;
+            bottom: -1px;
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: #10b981;
+            border: 1.5px solid #0f172a;
+            box-shadow: 0 0 8px rgba(16, 185, 129, 0.85);
+        }
+
+        .user-email-text {
+            font-size: 0.78rem;
+            font-weight: 500;
+            color: #e2e8f0;
+            font-family: 'Inter', sans-serif;
+            max-width: 200px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .pill-divider {
+            height: 16px;
+            width: 1px;
+            background: rgba(51, 65, 85, 0.85);
+            flex-shrink: 0;
+        }
+
+        .pill-logout-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 3px 6px;
+            border: none;
+            border-radius: 999px;
+            background: transparent;
+            color: #fb7185;
+            font-size: 0.76rem;
+            font-weight: 600;
+            cursor: pointer;
+            white-space: nowrap;
+            transition: color 0.18s ease, background 0.18s ease;
+        }
+
+        .pill-logout-btn:hover {
+            color: #fda4af;
+            background: rgba(244, 63, 94, 0.12);
+        }
+
+        @media (max-width: 560px) {
+            header.dashboard-navbar {
+                padding: 14px 16px;
+            }
+            .user-email-text {
+                display: none;
+            }
+            .pill-divider {
+                display: none;
+            }
         }
 
         p { color: var(--text-muted); font-family: 'Inter', sans-serif; font-size: 1.15rem; margin: 0; line-height: 1.6; }
@@ -911,13 +1077,31 @@
     <!-- SECTION 2: WORKING SCREEN (DASHBOARD) -->
     <div id="dashboardView">
         <div class="container">
-            <header style="position: relative;">
-                <div style="position: absolute; top: 0; right: 0; display: flex; align-items: center; gap: 10px;">
-                    <span id="activeUserPill" style="font-size:0.78rem; color:#67e8f9; background:rgba(6,182,212,0.12); border:1px solid rgba(34,211,238,0.35); padding:5px 12px; border-radius:999px; font-family:monospace;"></span>
-                    <button type="button" id="logoutBtn" onclick="handleLogout()" style="background:rgba(239,68,68,0.14); border:1px solid rgba(239,68,68,0.45); color:#fca5a5; padding:6px 14px; border-radius:999px; font-size:0.8rem; font-weight:600; cursor:pointer;">Logout</button>
+            <header class="dashboard-navbar">
+                <div class="brand-group">
+                    <div class="brand-title-row">
+                        <h1>Bug Lens-Ai</h1>
+                        <span class="edition-badge">Cyberpunk Edition</span>
+                    </div>
+                    <p class="brand-subtitle">Ultimate Autonomous Code Intelligence &amp; Security Triage</p>
                 </div>
-                <h1>Bug Lens-Ai <span style="font-size: 0.5em; vertical-align: super; color: #0ea5e9;">Cyberpunk Edition</span></h1>
-                <p>Ultimate Autonomous Code Intelligence & Security Triage</p>
+
+                <div class="user-session-pill" title="Active session">
+                    <div class="user-avatar-wrap">
+                        <div class="user-avatar-circle" id="activeUserAvatar">R</div>
+                        <span class="user-online-dot" aria-label="Online"></span>
+                    </div>
+                    <span class="user-email-text" id="activeUserPill">raj.dev@gmail.com</span>
+                    <span class="pill-divider" aria-hidden="true"></span>
+                    <button type="button" id="logoutBtn" class="pill-logout-btn" onclick="handleLogout()" title="Log out">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
+                            <polyline points="16 17 21 12 16 7"></polyline>
+                            <line x1="21" y1="12" x2="9" y2="12"></line>
+                        </svg>
+                        <span>Logout</span>
+                    </button>
+                </div>
             </header>
 
             <!-- Metrics Grid with Real-time Animation -->
@@ -1431,8 +1615,11 @@
             const dashboardView = document.getElementById('dashboardView');
             const splineWrapper = document.getElementById('splineWrapper');
             const userPill = document.getElementById('activeUserPill');
+            const userAvatar = document.getElementById('activeUserAvatar');
+            const resolvedEmail = (userEmail || DEMO_EMAIL).trim();
 
-            if (userPill) userPill.innerText = userEmail || DEMO_EMAIL;
+            if (userPill) userPill.innerText = resolvedEmail;
+            if (userAvatar) userAvatar.innerText = resolvedEmail.charAt(0).toUpperCase() || 'U';
             if (loginView) {
                 loginView.style.display = 'none';
                 loginView.classList.remove('login-exit');
