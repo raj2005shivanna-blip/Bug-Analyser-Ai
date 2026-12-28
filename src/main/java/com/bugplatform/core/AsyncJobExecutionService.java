@@ -24,19 +24,22 @@ public class AsyncJobExecutionService {
     private final ChangeReportService changeReportService;
     private final JobStatusService jobStatusService;
     private final BugRepository bugRepository;
+    private final AnalysisJobRepository analysisJobRepository;
 
     public AsyncJobExecutionService(ZipWorkspaceService workspaceService,
                                     StackDetectorService stackDetectorService,
                                     MultiStackAnalyzerService multiStackAnalyzerService,
                                     ChangeReportService changeReportService,
                                     JobStatusService jobStatusService,
-                                    BugRepository bugRepository) {
+                                    BugRepository bugRepository,
+                                    AnalysisJobRepository analysisJobRepository) {
         this.workspaceService = workspaceService;
         this.stackDetectorService = stackDetectorService;
         this.multiStackAnalyzerService = multiStackAnalyzerService;
         this.changeReportService = changeReportService;
         this.jobStatusService = jobStatusService;
         this.bugRepository = bugRepository;
+        this.analysisJobRepository = analysisJobRepository;
     }
 
     @Async("deepAnalysisExecutor")
@@ -76,15 +79,31 @@ public class AsyncJobExecutionService {
             ChangeReportService.JobChangeReport report =
                     changeReportService.buildAndSaveReport(workspace, stack, records, warnings);
 
+            // Persist job summary + exact token usage into H2 so page refresh keeps accurate totals
+            analysisJobRepository.save(new AnalysisJobRecord(
+                    report.getJobId(),
+                    report.getOriginalZipName(),
+                    report.getCombinedStackLabel(),
+                    report.getTotalFilesScanned(),
+                    report.getTotalFilesFixed(),
+                    report.getTotalIssuesFound(),
+                    report.getTotalIssuesResolved(),
+                    report.getPromptTokens(),
+                    report.getCompletionTokens(),
+                    report.getTotalTokens(),
+                    report.getHoursSaved(),
+                    "COMPLETED"
+            ));
+
             // Sync into BugRepository so legacy dashboard charts remain accurate
             syncToBugRepository(report);
 
             // 5. COMPLETED
             String summaryMsg = String.format(Locale.US,
-                    "Completed! Stack: %s | Fixed %d/%d files | Issues Resolved: %d/%d | Hours Saved: %.1f hrs | Warnings: %d",
+                    "Completed! Stack: %s | Fixed %d/%d files | Issues Resolved: %d/%d | Hours Saved: %.1f hrs | Tokens: %,d | Warnings: %d",
                     report.getCombinedStackLabel(), report.getTotalFilesFixed(), report.getTotalFilesScanned(),
                     report.getTotalIssuesResolved(), report.getTotalIssuesFound(),
-                    report.getHoursSaved(), warnings.size());
+                    report.getHoursSaved(), report.getTotalTokens(), warnings.size());
             jobStatusService.update(jobId, JobStatusService.JobStage.COMPLETED, 100,
                     "", fileCount, fileCount, summaryMsg);
             jobStatusService.broadcastLog("[Success] " + summaryMsg);

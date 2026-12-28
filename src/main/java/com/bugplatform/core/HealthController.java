@@ -15,12 +15,18 @@ public class HealthController {
     private final GitHubService gitHubService;
     private final OpenAIService openAIService;
     private final GitAutomationService gitAutomationService;
+    private final AnalysisJobRepository analysisJobRepository;
+    private final TokenUsageService tokenUsageService;
 
-    public HealthController(BugRepository bugRepository, GitHubService gitHubService, OpenAIService openAIService, GitAutomationService gitAutomationService) {
+    public HealthController(BugRepository bugRepository, GitHubService gitHubService,
+                            OpenAIService openAIService, GitAutomationService gitAutomationService,
+                            AnalysisJobRepository analysisJobRepository, TokenUsageService tokenUsageService) {
         this.bugRepository = bugRepository;
         this.gitHubService = gitHubService;
         this.openAIService = openAIService;
         this.gitAutomationService = gitAutomationService;
+        this.analysisJobRepository = analysisJobRepository;
+        this.tokenUsageService = tokenUsageService;
     }
 
     @GetMapping("/")
@@ -107,17 +113,26 @@ public class HealthController {
     @GetMapping("/api/report/summary")
     public Map<String, Object> getAuditReport() {
         List<BugReport> allBugs = bugRepository.findAll();
+        List<AnalysisJobRecord> jobs = analysisJobRepository.findAllByOrderByCompletedAtDesc();
+        TokenUsageService.TokenSnapshot tok = tokenUsageService.getCumulativeUsage();
         long totalFixed = allBugs.stream().filter(b -> b.getStatus() != null && b.getStatus().contains("RESOLVED")).count();
-        int totalTokens = allBugs.stream().mapToInt(BugReport::getTokensUsed).sum();
+        long bugTokens = allBugs.stream().mapToLong(BugReport::getTokensUsed).sum();
+        long totalTokensConsumed = tok.totalTokens() > 0 ? tok.totalTokens() : bugTokens;
+        double totalHours = jobs.isEmpty()
+                ? (totalFixed * 1.5)
+                : Math.round(jobs.stream().mapToDouble(AnalysisJobRecord::getHoursSaved).sum() * 10.0) / 10.0;
         
-        Map<String, Object> report = new HashMap<>();
+        Map<String, Object> report = new LinkedHashMap<>();
         report.put("totalBugsDetected", allBugs.size());
         report.put("totalBugsFixed", totalFixed);
         report.put("successRate", allBugs.isEmpty() ? "0%" : Math.round(((double)totalFixed / allBugs.size()) * 100) + "%");
-        report.put("totalTokensConsumed", totalTokens);
-        report.put("estimatedHoursSaved", (totalFixed * 2.5) + " Hours");
+        report.put("totalTokensConsumed", totalTokensConsumed);
+        report.put("promptTokens", tok.promptTokens());
+        report.put("completionTokens", tok.completionTokens());
+        report.put("estimatedHoursSaved", totalHours + " Hours");
         report.put("auditTimestamp", new Date().toString());
         report.put("fixedDefectsList", allBugs.stream().filter(b -> b.getStatus() != null && b.getStatus().contains("RESOLVED")).map(BugReport::getTitle).toList());
+        report.put("jobTokenBreakdown", jobs);
         return report;
     }
 
@@ -125,6 +140,8 @@ public class HealthController {
     @PostMapping("/api/bugs/clear")
     public Map<String, String> clearBugs() {
         bugRepository.deleteAll();
+        analysisJobRepository.deleteAll();
+        tokenUsageService.resetAll();
         return Map.of("status", "cleared");
     }
 }

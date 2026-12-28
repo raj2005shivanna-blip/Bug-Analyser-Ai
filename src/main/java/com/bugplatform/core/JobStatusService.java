@@ -39,6 +39,12 @@ public class JobStatusService {
         private final String message;
         private final String error;
         private final List<String> warnings;
+        private final long jobPromptTokens;
+        private final long jobCompletionTokens;
+        private final long jobTokensUsed;
+        private final long totalPromptTokens;
+        private final long totalCompletionTokens;
+        private final long totalTokensConsumed;
         private final String startedAt;
         private final String updatedAt;
         private final String completedAt;
@@ -46,6 +52,8 @@ public class JobStatusService {
         public JobStatusSnapshot(String jobId, String archiveName, JobStage stage, int percentage,
                                  String currentFile, int processedCount, int totalFiles,
                                  String message, String error, List<String> warnings,
+                                 long jobPromptTokens, long jobCompletionTokens, long jobTokensUsed,
+                                 long totalPromptTokens, long totalCompletionTokens, long totalTokensConsumed,
                                  String startedAt, String updatedAt, String completedAt) {
             this.jobId = jobId;
             this.archiveName = archiveName;
@@ -57,6 +65,12 @@ public class JobStatusService {
             this.message = message;
             this.error = error;
             this.warnings = warnings;
+            this.jobPromptTokens = jobPromptTokens;
+            this.jobCompletionTokens = jobCompletionTokens;
+            this.jobTokensUsed = jobTokensUsed;
+            this.totalPromptTokens = totalPromptTokens;
+            this.totalCompletionTokens = totalCompletionTokens;
+            this.totalTokensConsumed = totalTokensConsumed;
             this.startedAt = startedAt;
             this.updatedAt = updatedAt;
             this.completedAt = completedAt;
@@ -72,6 +86,12 @@ public class JobStatusService {
         public String getMessage() { return message; }
         public String getError() { return error; }
         public List<String> getWarnings() { return warnings; }
+        public long getJobPromptTokens() { return jobPromptTokens; }
+        public long getJobCompletionTokens() { return jobCompletionTokens; }
+        public long getJobTokensUsed() { return jobTokensUsed; }
+        public long getTotalPromptTokens() { return totalPromptTokens; }
+        public long getTotalCompletionTokens() { return totalCompletionTokens; }
+        public long getTotalTokensConsumed() { return totalTokensConsumed; }
         public String getStartedAt() { return startedAt; }
         public String getUpdatedAt() { return updatedAt; }
         public String getCompletedAt() { return completedAt; }
@@ -97,26 +117,31 @@ public class JobStatusService {
             this.archiveName = archiveName;
         }
 
-        JobStatusSnapshot snapshot() {
+        JobStatusSnapshot snapshot(TokenUsageService.TokenSnapshot jobTok, TokenUsageService.TokenSnapshot totalTok) {
             return new JobStatusSnapshot(
                     jobId, archiveName, stage, percentage, currentFile,
                     processedCount, totalFiles, message, error,
-                    new ArrayList<>(warnings), startedAt, updatedAt, completedAt
+                    new ArrayList<>(warnings),
+                    jobTok.promptTokens(), jobTok.completionTokens(), jobTok.totalTokens(),
+                    totalTok.promptTokens(), totalTok.completionTokens(), totalTok.totalTokens(),
+                    startedAt, updatedAt, completedAt
             );
         }
     }
 
     private final Map<String, MutableJobState> jobs = new ConcurrentHashMap<>();
     private final SimpMessagingTemplate messagingTemplate;
+    private final TokenUsageService tokenUsageService;
 
-    public JobStatusService(SimpMessagingTemplate messagingTemplate) {
+    public JobStatusService(SimpMessagingTemplate messagingTemplate, TokenUsageService tokenUsageService) {
         this.messagingTemplate = messagingTemplate;
+        this.tokenUsageService = tokenUsageService;
     }
 
     public JobStatusSnapshot createQueuedJob(String jobId, String archiveName) {
         MutableJobState state = new MutableJobState(jobId, archiveName);
         jobs.put(jobId, state);
-        JobStatusSnapshot snap = state.snapshot();
+        JobStatusSnapshot snap = buildSnapshot(state);
         broadcast(snap);
         return snap;
     }
@@ -135,7 +160,7 @@ public class JobStatusService {
         if (stage == JobStage.COMPLETED || stage == JobStage.FAILED) {
             state.completedAt = state.updatedAt;
         }
-        broadcast(state.snapshot());
+        broadcast(buildSnapshot(state));
     }
 
     public void addWarning(String jobId, String warning) {
@@ -154,13 +179,20 @@ public class JobStatusService {
         state.message = "Job failed: " + state.error;
         state.updatedAt = Instant.now().toString();
         state.completedAt = state.updatedAt;
-        broadcast(state.snapshot());
+        broadcast(buildSnapshot(state));
         broadcastLog("[ERROR] Job " + jobId + " failed: " + state.error);
     }
 
     public JobStatusSnapshot getStatus(String jobId) {
         MutableJobState state = jobs.get(jobId);
-        return state != null ? state.snapshot() : null;
+        return state != null ? buildSnapshot(state) : null;
+    }
+
+    private JobStatusSnapshot buildSnapshot(MutableJobState state) {
+        return state.snapshot(
+                tokenUsageService.getJobUsage(state.jobId),
+                tokenUsageService.getCumulativeUsage()
+        );
     }
 
     public List<String> getWarnings(String jobId) {

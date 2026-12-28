@@ -29,6 +29,7 @@ public class MultiStackAnalyzerService {
     private final StackDetectorService stackDetector;
     private final FixValidationService fixValidationService;
     private final JobStatusService jobStatusService;
+    private final TokenUsageService tokenUsageService;
     private final SimpMessagingTemplate messagingTemplate;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
@@ -130,12 +131,14 @@ public class MultiStackAnalyzerService {
                                      StackDetectorService stackDetector,
                                      FixValidationService fixValidationService,
                                      JobStatusService jobStatusService,
+                                     TokenUsageService tokenUsageService,
                                      SimpMessagingTemplate messagingTemplate) {
         this.deepAnalyzer = deepAnalyzer;
         this.openAIService = openAIService;
         this.stackDetector = stackDetector;
         this.fixValidationService = fixValidationService;
         this.jobStatusService = jobStatusService;
+        this.tokenUsageService = tokenUsageService;
         this.messagingTemplate = messagingTemplate;
     }
 
@@ -259,19 +262,24 @@ public class MultiStackAnalyzerService {
                 StrictAiFixResponse response = null;
                 boolean usedAi = false;
                 if (llmAvailable && (ext.equals(".java") ? !preFindings.isEmpty() || sourceCode.length() < 12000 : sourceCode.length() < 15000)) {
-                    response = invokeStrictJsonAiFixer(stack.getCombinedStackLabel(), relPath, lang, sourceCode, preFindings);
+                    response = invokeStrictJsonAiFixer(jobId, stack.getCombinedStackLabel(), relPath, lang, sourceCode, preFindings);
                     usedAi = (response != null);
                 }
 
                 if (response == null) {
                     response = runDeterministicFullFileFix(relPath, ext, sourceCode, preFindings);
+                    // Record deterministic token usage for every local static/AST/NLP pass so scans never record 0
+                    String outSummary = (response.getFixedCode() != null && !response.getFixedCode().isBlank())
+                            ? response.getFixedCode()
+                            : response.getIssues().toString();
+                    tokenUsageService.recordEstimate(jobId, sourceCode, outSummary);
                 }
 
                 // Targeted retry if issues detected but candidate fix is empty/unchanged
                 if (response.isHasIssues() && (response.getFixedCode() == null || response.getFixedCode().isBlank() || response.getFixedCode().equals(sourceCode))) {
                     if (llmAvailable) {
                         log("[Pass 2 Retry] Requesting targeted AI patch for " + relPath + " (" + response.getIssues().size() + " issue(s))...");
-                        StrictAiFixResponse targeted = invokeTargetedAiFix(stack.getCombinedStackLabel(), relPath, lang, sourceCode, response.getIssues(), null);
+                        StrictAiFixResponse targeted = invokeTargetedAiFix(jobId, stack.getCombinedStackLabel(), relPath, lang, sourceCode, response.getIssues(), null);
                         if (targeted != null && targeted.getFixedCode() != null && !targeted.getFixedCode().isBlank()) {
                             response.setFixedCode(targeted.getFixedCode());
                             usedAi = true;
@@ -297,7 +305,7 @@ public class MultiStackAnalyzerService {
                     // Retry ONCE with parser error feedback if validation fails and LLM is available
                     if (!vr.valid() && llmAvailable) {
                         log("[Validation Retry] " + relPath + " failed " + vr.validator() + ": " + vr.errorMessage() + ". Retrying once with error feedback...");
-                        StrictAiFixResponse retried = invokeTargetedAiFix(stack.getCombinedStackLabel(), relPath, lang, sourceCode, response.getIssues(), vr.errorMessage());
+                        StrictAiFixResponse retried = invokeTargetedAiFix(jobId, stack.getCombinedStackLabel(), relPath, lang, sourceCode, response.getIssues(), vr.errorMessage());
                         if (retried != null && retried.getFixedCode() != null && !retried.getFixedCode().isBlank()) {
                             candidate = retried.getFixedCode();
                             vr = fixValidationService.validate(ext, sourceCode, candidate);
@@ -332,7 +340,7 @@ public class MultiStackAnalyzerService {
         return records;
     }
 
-    private StrictAiFixResponse invokeStrictJsonAiFixer(String stackLabel, String relPath, String language,
+    private StrictAiFixResponse invokeStrictJsonAiFixer(String jobId, String stackLabel, String relPath, String language,
                                                         String sourceCode,
                                                         List<DeepRepositoryAnalyzerService.CodeFinding> javaStaticFindings) {
         StringBuilder prompt = new StringBuilder();
@@ -363,7 +371,7 @@ public class MultiStackAnalyzerService {
         }
         prompt.append("\nFull Source Code:\n").append(sourceCode);
 
-        String raw = openAIService.synthesizeWithOptionalLLM(prompt.toString());
+        String raw = openAIService.synthesizeWithOptionalLLM(prompt.toString(), jobId);
         if (raw == null || raw.isBlank()) {
             log("[Auto-Fix] AI API returned empty response for " + relPath + "; falling back to deterministic engine.");
             return null;
@@ -371,7 +379,7 @@ public class MultiStackAnalyzerService {
         return parseStrictAiJson(raw, relPath);
     }
 
-    private StrictAiFixResponse invokeTargetedAiFix(String stackLabel, String relPath, String language,
+    private StrictAiFixResponse invokeTargetedAiFix(String jobId, String stackLabel, String relPath, String language,
                                                     String sourceCode, List<IssueItem> knownIssues,
                                                     String previousValidationError) {
         StringBuilder prompt = new StringBuilder();
@@ -389,7 +397,7 @@ public class MultiStackAnalyzerService {
         }
         prompt.append("\nOriginal Complete File:\n").append(sourceCode);
 
-        String raw = openAIService.synthesizeWithOptionalLLM(prompt.toString());
+        String raw = openAIService.synthesizeWithOptionalLLM(prompt.toString(), jobId);
         if (raw == null || raw.isBlank()) return null;
         return parseStrictAiJson(raw, relPath);
     }

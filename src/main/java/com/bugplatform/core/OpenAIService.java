@@ -26,19 +26,23 @@ public class OpenAIService {
 
     private final TechStackDetectorService techStackDetectorService;
     private final DeepRepositoryAnalyzerService deepAnalyzerService;
+    private final TokenUsageService tokenUsageService;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     @Autowired
     public OpenAIService(TechStackDetectorService techStackDetectorService,
-                         DeepRepositoryAnalyzerService deepAnalyzerService) {
+                         DeepRepositoryAnalyzerService deepAnalyzerService,
+                         TokenUsageService tokenUsageService) {
         this.techStackDetectorService = techStackDetectorService;
         this.deepAnalyzerService = deepAnalyzerService;
+        this.tokenUsageService = tokenUsageService;
     }
 
     // No-arg fallback constructor for any direct unit instantiation
     public OpenAIService() {
         this.techStackDetectorService = new TechStackDetectorService();
         this.deepAnalyzerService = new DeepRepositoryAnalyzerService();
+        this.tokenUsageService = null;
     }
 
     public Map<String, Object> analyzeCodeWithRealAI(String codeSnippet) {
@@ -143,12 +147,16 @@ public class OpenAIService {
         return techStackDetectorService.analyzeFromFileNamesOnly(fileNames).toEcosystemMap();
     }
 
+    public String synthesizeWithOptionalLLM(String prompt) {
+        return synthesizeWithOptionalLLM(prompt, null);
+    }
+
     /**
      * Optionally enhances a summary/explanation or produces a strict-JSON fix using Gemini or OpenAI API
      * if configured via environment variables. Implements exponential backoff (up to 3 attempts),
-     * HTTP 429 rate-limit handling (Retry-After), and graceful fallback to null when unreachable.
+     * HTTP 429 rate-limit handling (Retry-After), exact token usage parsing, and graceful fallback to null.
      */
-    public String synthesizeWithOptionalLLM(String prompt) {
+    public String synthesizeWithOptionalLLM(String prompt, String jobId) {
         String geminiKey = System.getenv("GEMINI_API_KEY");
         if (geminiKey != null && !geminiKey.isBlank()) {
             String url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=" + geminiKey;
@@ -157,7 +165,7 @@ public class OpenAIService {
             );
             HttpHeaders headers = new HttpHeaders();
             headers.setContentType(MediaType.APPLICATION_JSON);
-            String res = executeWithBackoff("Gemini", url, new HttpEntity<>(body, headers), true);
+            String res = executeWithBackoff("Gemini", url, new HttpEntity<>(body, headers), true, prompt, jobId);
             if (res != null) return res;
         }
 
@@ -175,12 +183,13 @@ public class OpenAIService {
             HttpHeaders headers = new HttpHeaders();
             headers.setContentType(MediaType.APPLICATION_JSON);
             headers.setBearerAuth(openAiKey);
-            return executeWithBackoff("OpenAI", url, new HttpEntity<>(body, headers), false);
+            return executeWithBackoff("OpenAI", url, new HttpEntity<>(body, headers), false, prompt, jobId);
         }
         return null;
     }
 
-    private String executeWithBackoff(String provider, String url, HttpEntity<Map<String, Object>> entity, boolean isGemini) {
+    private String executeWithBackoff(String provider, String url, HttpEntity<Map<String, Object>> entity,
+                                      boolean isGemini, String promptText, String jobId) {
         RestTemplate rt = buildFastRestTemplate();
         int maxAttempts = 3;
         long delayMs = 1000L;
@@ -193,10 +202,12 @@ public class OpenAIService {
                 JsonNode textNode = isGemini
                         ? root.path("candidates").path(0).path("content").path("parts").path(0).path("text")
                         : root.path("choices").path(0).path("message").path("content");
-                if (!textNode.isMissingNode() && !textNode.asText().isBlank()) {
-                    return textNode.asText().trim();
-                }
-                return null;
+                String outputText = (!textNode.isMissingNode() && !textNode.asText().isBlank())
+                        ? textNode.asText().trim() : null;
+
+                // Record EXACT token usage from API metadata (fallback deterministically if omitted)
+                recordLlmUsage(root, isGemini, promptText, outputText != null ? outputText : "", jobId);
+                return outputText;
             } catch (org.springframework.web.client.HttpStatusCodeException ex) {
                 int code = ex.getStatusCode().value();
                 if (attempt == maxAttempts || (code != 429 && code < 500)) {
@@ -230,6 +241,31 @@ public class OpenAIService {
             }
         }
         return null;
+    }
+
+    private void recordLlmUsage(JsonNode root, boolean isGemini, String promptText, String outputText, String jobId) {
+        if (tokenUsageService == null) return;
+        if (isGemini) {
+            JsonNode meta = root.path("usageMetadata");
+            long p = meta.path("promptTokenCount").asLong(0);
+            long c = meta.path("candidatesTokenCount").asLong(0);
+            long t = meta.path("totalTokenCount").asLong(0);
+            if (p > 0 || c > 0 || t > 0) {
+                tokenUsageService.record(jobId, p, c, t);
+                return;
+            }
+        } else {
+            JsonNode usage = root.path("usage");
+            long p = usage.path("prompt_tokens").asLong(0);
+            long c = usage.path("completion_tokens").asLong(0);
+            long t = usage.path("total_tokens").asLong(0);
+            if (p > 0 || c > 0 || t > 0) {
+                tokenUsageService.record(jobId, p, c, t);
+                return;
+            }
+        }
+        // Deterministic fallback if API omitted usageMetadata/usage
+        tokenUsageService.recordEstimate(jobId, promptText, outputText);
     }
 
     private void sleepQuietly(long ms) {

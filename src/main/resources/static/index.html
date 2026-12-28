@@ -996,6 +996,36 @@
             min-height: 16px;
             text-align: center;
         }
+        /* Token Usage Hover Tooltip */
+        .token-metric-card {
+            overflow: visible !important;
+        }
+        .token-tooltip {
+            position: absolute;
+            left: 50%;
+            bottom: calc(100% + 10px);
+            transform: translateX(-50%) translateY(6px);
+            min-width: 210px;
+            padding: 10px 12px;
+            border-radius: 10px;
+            background: rgba(2, 6, 23, 0.96);
+            border: 1px solid rgba(34, 211, 238, 0.45);
+            box-shadow: 0 10px 28px rgba(0, 0, 0, 0.65), 0 0 18px rgba(34, 211, 238, 0.18);
+            color: #e2e8f0;
+            font-family: 'JetBrains Mono', 'SFMono-Regular', Consolas, monospace;
+            font-size: 0.74rem;
+            line-height: 1.55;
+            text-align: left;
+            pointer-events: none;
+            opacity: 0;
+            transition: opacity 0.2s ease, transform 0.2s ease;
+            z-index: 40;
+            white-space: nowrap;
+        }
+        .token-metric-card:hover .token-tooltip {
+            opacity: 1;
+            transform: translateX(-50%) translateY(0);
+        }
     </style>
 </head>
 <body>
@@ -1114,9 +1144,14 @@
                     <div style="font-size:0.75rem; color:var(--text-muted);">TOTAL DEFECTS</div>
                     <div class="metric-value" id="totalBugs">0</div>
                 </div>
-                <div class="metric-card">
+                <div class="metric-card token-metric-card" id="tokenMetricCard">
                     <div style="font-size:0.75rem; color:var(--text-muted);">TOKENS CONSUMED</div>
                     <div class="metric-value" id="tokenCount">0</div>
+                    <div class="token-tooltip" id="tokenTooltip">
+                        <div>Prompt Tokens: <strong id="tooltipPromptTokens" style="color:#38bdf8;">0</strong></div>
+                        <div>Completion Tokens: <strong id="tooltipCompletionTokens" style="color:#a855f7;">0</strong></div>
+                        <div style="border-top:1px solid rgba(148,163,184,0.25); margin-top:4px; padding-top:4px;">Total: <strong id="tooltipTotalTokens" style="color:#10b981;">0</strong></div>
+                    </div>
                 </div>
                 <div class="metric-card">
                     <div style="font-size:0.75rem; color:var(--text-muted);">HOURS SAVED</div>
@@ -1881,23 +1916,99 @@
             return '#38bdf8';
         }
 
+        let displayedTokenTotal = 0;
+        let displayedPromptTokens = 0;
+        let displayedCompletionTokens = 0;
+        let tokenAnimFrame = null;
+
+        function formatTokenCount(n) {
+            const val = Math.max(0, Math.round(Number(n) || 0));
+            if (val >= 1_000_000) return (val / 1_000_000).toFixed(1) + 'M';
+            if (val >= 100_000) return (val / 1_000).toFixed(1) + 'K';
+            return val.toLocaleString('en-US');
+        }
+
+        function updateTokenMetricUI(promptTokens, completionTokens, totalTokens) {
+            const p = Math.max(0, Number(promptTokens) || 0);
+            const c = Math.max(0, Number(completionTokens) || 0);
+            const t = Math.max(0, Number(totalTokens) || (p + c));
+
+            displayedPromptTokens = p;
+            displayedCompletionTokens = c;
+
+            const tp = document.getElementById('tooltipPromptTokens');
+            const tc = document.getElementById('tooltipCompletionTokens');
+            const tt = document.getElementById('tooltipTotalTokens');
+            if (tp) tp.innerText = p.toLocaleString('en-US');
+            if (tc) tc.innerText = c.toLocaleString('en-US');
+            if (tt) tt.innerText = `${t.toLocaleString('en-US')} (${p.toLocaleString('en-US')} + ${c.toLocaleString('en-US')})`;
+
+            const el = document.getElementById('tokenCount');
+            if (!el) return;
+            const start = displayedTokenTotal;
+            displayedTokenTotal = t;
+            if (start === t) {
+                el.innerText = formatTokenCount(t);
+                return;
+            }
+            if (tokenAnimFrame) cancelAnimationFrame(tokenAnimFrame);
+            let startTs = null;
+            const duration = 500;
+            const step = (ts) => {
+                if (!startTs) startTs = ts;
+                const progress = Math.min((ts - startTs) / duration, 1);
+                const cur = Math.round(start + (t - start) * progress);
+                el.innerText = formatTokenCount(cur);
+                if (progress < 1) {
+                    tokenAnimFrame = requestAnimationFrame(step);
+                } else {
+                    tokenAnimFrame = null;
+                }
+            };
+            tokenAnimFrame = requestAnimationFrame(step);
+        }
+
+        async function fetchDashboardMetrics() {
+            try {
+                const res = await fetch('/api/metrics/summary');
+                if (!res.ok) return null;
+                const m = await res.json();
+                updateTokenMetricUI(m.promptTokens || 0, m.completionTokens || 0, m.tokensConsumed || 0);
+                if (typeof m.hoursSaved === 'number' && m.totalJobs > 0) {
+                    const hrsEl = document.getElementById('hoursSaved');
+                    if (hrsEl) hrsEl.innerText = m.hoursSaved.toFixed(1) + 'h';
+                }
+                if (typeof m.totalDefects === 'number' && m.totalJobs > 0) {
+                    animateValue('totalBugs', 0, m.totalDefects, 450);
+                }
+                return m;
+            } catch (e) {
+                return null;
+            }
+        }
+
         async function fetchBugs() {
             try {
-                const response = await fetch('/api/bugs');
-                currentBugs = await response.json();
+                const [bugsRes, metricsSummary] = await Promise.all([
+                    fetch('/api/bugs'),
+                    fetchDashboardMetrics()
+                ]);
+                currentBugs = await bugsRes.json();
                 const bugList = document.getElementById('bugList');
                 
-                // Animate metrics in real time
-                animateValue("totalBugs", 0, currentBugs.length, 600);
-                
-                let totalTokensSum = currentBugs.reduce((acc, b) => acc + (b.tokensUsed || 0), 0);
-                animateValue("tokenCount", 0, totalTokensSum, 800);
-
-                let resolvedCount = currentBugs.filter(b => (b.status || '').includes('RESOLVED')).length;
-                if (activeJobReport && typeof activeJobReport.hoursSaved === 'number') {
-                    document.getElementById('hoursSaved').innerText = activeJobReport.hoursSaved.toFixed(1) + 'h';
-                } else {
-                    document.getElementById('hoursSaved').innerText = (resolvedCount * 1.5).toFixed(1) + 'h';
+                // Update defects/hours cleanly without overwriting persisted token/job totals with 0
+                if (!metricsSummary || (metricsSummary.totalJobs || 0) === 0) {
+                    animateValue("totalBugs", 0, currentBugs.length, 600);
+                    const bugTokens = currentBugs.reduce((acc, b) => acc + (b.tokensUsed || 0), 0);
+                    if (!metricsSummary || (metricsSummary.tokensConsumed || 0) === 0) {
+                        updateTokenMetricUI(0, 0, bugTokens);
+                    }
+                    let resolvedCount = currentBugs.filter(b => (b.status || '').includes('RESOLVED')).length;
+                    if (activeJobReport && typeof activeJobReport.hoursSaved === 'number') {
+                        document.getElementById('hoursSaved').innerText = activeJobReport.hoursSaved.toFixed(1) + 'h';
+                    } else {
+                        document.getElementById('hoursSaved').innerText = (resolvedCount * 1.5).toFixed(1) + 'h';
+                    }
                 }
                 
                 const critCount = currentBugs.filter(b => (b.severity || '').toUpperCase() === 'CRITICAL').length;
@@ -2308,6 +2419,15 @@
             if (counter) counter.innerText = `${pct}% (${proc} / ${total})`;
             if (msg) msg.innerText = status.message || '';
             if (fileEl) fileEl.innerText = status.currentFile ? `Current file: ${status.currentFile}` : '';
+
+            // Stream live token usage into the TOKENS CONSUMED dashboard card
+            if (typeof status.totalTokensConsumed === 'number') {
+                updateTokenMetricUI(
+                    status.totalPromptTokens || 0,
+                    status.totalCompletionTokens || 0,
+                    status.totalTokensConsumed
+                );
+            }
         }
 
         function stopJobTracking() {
@@ -2467,15 +2587,44 @@
         async function openAuditReport() {
             const res = await fetch('/api/report/summary');
             const data = await res.json();
+            const jobs = data.jobTokenBreakdown || [];
+            const jobTableHtml = jobs.length > 0 ? `
+                <p style="margin-top:12px;"><strong>Per-Job Token Breakdown:</strong></p>
+                <div style="overflow-x:auto; border:1px solid rgba(56,189,248,0.2); border-radius:8px;">
+                    <table style="width:100%; border-collapse:collapse; font-size:0.78rem;">
+                        <thead>
+                            <tr style="background:rgba(15,23,42,0.85); color:#7dd3fc;">
+                                <th style="text-align:left; padding:6px 8px;">Archive</th>
+                                <th style="text-align:right; padding:6px 8px;">Prompt</th>
+                                <th style="text-align:right; padding:6px 8px;">Completion</th>
+                                <th style="text-align:right; padding:6px 8px;">Total</th>
+                                <th style="text-align:right; padding:6px 8px;">Hours Saved</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${jobs.map(j => `
+                                <tr style="border-top:1px solid rgba(148,163,184,0.12);">
+                                    <td style="padding:6px 8px; color:#e2e8f0;">${escapeHtml(j.archiveName || j.jobId)}</td>
+                                    <td style="padding:6px 8px; text-align:right; color:#38bdf8;">${Number(j.promptTokens || 0).toLocaleString('en-US')}</td>
+                                    <td style="padding:6px 8px; text-align:right; color:#c084fc;">${Number(j.completionTokens || 0).toLocaleString('en-US')}</td>
+                                    <td style="padding:6px 8px; text-align:right; color:#10b981; font-weight:bold;">${Number(j.totalTokens || 0).toLocaleString('en-US')}</td>
+                                    <td style="padding:6px 8px; text-align:right; color:#22d3ee;">${Number(j.hoursSaved || 0).toFixed(1)}h</td>
+                                </tr>
+                            `).join('')}
+                        </tbody>
+                    </table>
+                </div>
+            ` : '';
             
             const detailsHtml = `
                 <p><strong>Total Bugs Detected:</strong> ${escapeHtml(data.totalBugsDetected)}</p>
                 <p><strong>Total Bugs Fixed:</strong> ${escapeHtml(data.totalBugsFixed)}</p>
                 <p><strong>Overall Success Rate:</strong> ${escapeHtml(data.successRate)}</p>
-                <p><strong>Total Tokens Processed:</strong> ${escapeHtml(data.totalTokensConsumed)} Tokens</p>
+                <p><strong>Total Tokens Consumed:</strong> ${Number(data.totalTokensConsumed || 0).toLocaleString('en-US')} Tokens <span style="color:#94a3b8;">(Prompt: ${Number(data.promptTokens || 0).toLocaleString('en-US')} | Completion: ${Number(data.completionTokens || 0).toLocaleString('en-US')})</span></p>
                 <p><strong>Estimated Developer Hours Saved:</strong> ${escapeHtml(data.estimatedHoursSaved)}</p>
                 <p><strong>Timestamp:</strong> ${escapeHtml(data.auditTimestamp)}</p>
-                <p><strong>Fixed Defects List:</strong></p>
+                ${jobTableHtml}
+                <p style="margin-top:12px;"><strong>Fixed Defects List:</strong></p>
                 <ul style="margin: 0; padding-left: 20px;">
                     ${(data.fixedDefectsList || []).map(item => `<li>${escapeHtml(item)}</li>`).join('')}
                 </ul>
@@ -2645,8 +2794,7 @@
             
             const totalBugs = document.getElementById('totalBugs');
             if (totalBugs) totalBugs.innerText = '0';
-            const tokenCount = document.getElementById('tokenCount');
-            if (tokenCount) tokenCount.innerText = '0';
+            updateTokenMetricUI(0, 0, 0);
             const hoursSaved = document.getElementById('hoursSaved');
             if (hoursSaved) hoursSaved.innerText = '0.0h';
             const healthGrade = document.getElementById('healthGrade');

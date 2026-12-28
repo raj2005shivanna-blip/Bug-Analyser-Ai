@@ -34,9 +34,11 @@ public class ChangeReportService {
     private final ObjectMapper objectMapper = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
     private final Map<String, JobChangeReport> reportCache = new ConcurrentHashMap<>();
     private final ZipWorkspaceService workspaceService;
+    private final TokenUsageService tokenUsageService;
 
-    public ChangeReportService(ZipWorkspaceService workspaceService) {
+    public ChangeReportService(ZipWorkspaceService workspaceService, TokenUsageService tokenUsageService) {
         this.workspaceService = workspaceService;
+        this.tokenUsageService = tokenUsageService;
     }
 
     public static class FileChangeEntry {
@@ -98,6 +100,9 @@ public class ChangeReportService {
         private final double fixHoursSaved;
         private final double scanHoursSaved;
         private final double hoursSaved;
+        private final long promptTokens;
+        private final long completionTokens;
+        private final long totalTokens;
         private final String architecturePattern;
         private final String databasesAndInfra;
         private final List<String> warnings;
@@ -111,6 +116,7 @@ public class ChangeReportService {
                                int totalIssuesFound, int totalIssuesResolved,
                                int totalSkippedEntries, double fixHoursSaved,
                                double scanHoursSaved, double hoursSaved,
+                               long promptTokens, long completionTokens, long totalTokens,
                                String architecturePattern,
                                String databasesAndInfra,
                                List<String> warnings,
@@ -131,6 +137,9 @@ public class ChangeReportService {
             this.fixHoursSaved = fixHoursSaved;
             this.scanHoursSaved = scanHoursSaved;
             this.hoursSaved = hoursSaved;
+            this.promptTokens = promptTokens;
+            this.completionTokens = completionTokens;
+            this.totalTokens = totalTokens;
             this.architecturePattern = architecturePattern;
             this.databasesAndInfra = databasesAndInfra;
             this.warnings = warnings != null ? warnings : Collections.emptyList();
@@ -156,6 +165,9 @@ public class ChangeReportService {
         public double getFixHoursSaved() { return fixHoursSaved; }
         public double getScanHoursSaved() { return scanHoursSaved; }
         public double getHoursSaved() { return hoursSaved; }
+        public long getPromptTokens() { return promptTokens; }
+        public long getCompletionTokens() { return completionTokens; }
+        public long getTotalTokens() { return totalTokens; }
         public String getArchitecturePattern() { return architecturePattern; }
         public String getDatabasesAndInfra() { return databasesAndInfra; }
         public List<String> getWarnings() { return warnings; }
@@ -271,6 +283,7 @@ public class ChangeReportService {
         double fixHoursSaved = Math.round(fixHoursRaw * 10.0) / 10.0;
         double scanHoursSaved = Math.round(scanHoursRaw * 10.0) / 10.0;
         double hoursSaved = Math.round((fixHoursRaw + scanHoursRaw) * 10.0) / 10.0;
+        TokenUsageService.TokenSnapshot tok = tokenUsageService.getJobUsage(workspace.getJobId());
 
         JobChangeReport report = new JobChangeReport(
                 workspace.getJobId(),
@@ -288,6 +301,9 @@ public class ChangeReportService {
                 fixHoursSaved,
                 scanHoursSaved,
                 hoursSaved,
+                tok.promptTokens(),
+                tok.completionTokens(),
+                tok.totalTokens(),
                 stack.getArchitecturePattern(),
                 stack.getDatabasesAndInfra(),
                 warnings,
@@ -355,6 +371,9 @@ public class ChangeReportService {
             cursor.writeLine(regularFont, 8, String.format(
                     "(Fix Savings: %.1f hrs [CRITICAL=1.5h, HIGH=1.0h, MEDIUM=0.5h, LOW=0.25h] + Scan/Triage Savings: %.1f hrs)",
                     report.getFixHoursSaved(), report.getScanHoursSaved()));
+            cursor.writeLine(regularFont, 9, String.format(
+                    "Tokens Consumed: %,d (Prompt: %,d | Completion: %,d)",
+                    report.getTotalTokens(), report.getPromptTokens(), report.getCompletionTokens()));
             cursor.gap(10);
 
             // Dedicated "Fixed Files & Code Changes" section
