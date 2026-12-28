@@ -180,7 +180,15 @@ public class MemoryLeakDetectionService {
             if (UNCLOSED_LEAK_CANDIDATES.contains(type)) {
                 // Check if this variable is declared within a try-with-resources
                 boolean isEnclosedInTryWithResources = false;
-                Optional<TryStmt> tryStmt = localVar.findAncestor(TryStmt.class);
+                Optional<TryStmt> tryStmt = Optional.empty();
+                com.github.javaparser.ast.Node cur = localVar.getParentNode().orElse(null);
+                while (cur != null) {
+                    if (cur instanceof TryStmt ts) {
+                        tryStmt = Optional.of(ts);
+                        break;
+                    }
+                    cur = cur.getParentNode().orElse(null);
+                }
                 if (tryStmt.isPresent()) {
                     isEnclosedInTryWithResources = tryStmt.get().getResources().stream()
                             .anyMatch(r -> r.toString().contains(name));

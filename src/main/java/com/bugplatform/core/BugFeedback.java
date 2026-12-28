@@ -17,7 +17,9 @@ public class BugFeedback {
     
     private boolean predictionCorrect;
 
-    public BugFeedback() {}
+    public BugFeedback() {
+        this.id = UUID.randomUUID().toString();
+    }
 
     public BugFeedback(String bugId, String developerComment, boolean predictionCorrect) {
         this.id = UUID.randomUUID().toString();

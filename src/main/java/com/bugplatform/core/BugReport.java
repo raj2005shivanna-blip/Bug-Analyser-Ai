@@ -59,10 +59,26 @@ public class BugReport {
     private String trackingStatus;
 
     // --- New Project Ecosystem fields ---
+    @Column(columnDefinition = "TEXT")
     private String projectLanguages;
+    @Column(columnDefinition = "TEXT")
     private String projectFrontendStack;
+    @Column(columnDefinition = "TEXT")
     private String projectBackendStack;
+    @Column(columnDefinition = "TEXT")
     private String projectAlgorithms;
+    @Column(columnDefinition = "TEXT")
+    private String projectDatabases;
+    @Column(columnDefinition = "TEXT")
+    private String projectBuildTools;
+    @Column(columnDefinition = "TEXT")
+    private String projectArchitecture;
+    @Column(columnDefinition = "TEXT")
+    private String projectSummary;
+    private Integer filesScannedCount;
+    private Long totalLinesOfCode;
+    private String cweId;
+    private String ruleId;
 
     // --- Industry-Grade Differentiator fields ---
     private Double sbflOchiaiScore;
@@ -90,13 +106,9 @@ public class BugReport {
 
         // Analytics dynamic generation (Domain properties will be populated by OpenAIService)
         
-        String[] priorities = {"P0", "P1", "P2", "P3"};
-        this.priority = priorities[(int)(Math.random() * priorities.length)];
-        
-        String[] types = {"Logic", "UI", "Security", "Performance", "Data"};
-        this.bugType = types[(int)(Math.random() * types.length)];
-        
-        this.createdAt = java.time.LocalDateTime.now().minusDays((int)(Math.random() * 10)).toString();
+        this.priority = "P2";
+        this.bugType = "Security";
+        this.createdAt = java.time.LocalDateTime.now().toString();
         // If bug is created as OPEN, resolvedAt is null initially. We mock it for some cases if needed, but constructor makes it OPEN.
         this.resolvedAt = null; 
         
@@ -200,6 +212,22 @@ public class BugReport {
     public void setProjectBackendStack(String projectBackendStack) { this.projectBackendStack = projectBackendStack; }
     public String getProjectAlgorithms() { return projectAlgorithms; }
     public void setProjectAlgorithms(String projectAlgorithms) { this.projectAlgorithms = projectAlgorithms; }
+    public String getProjectDatabases() { return projectDatabases; }
+    public void setProjectDatabases(String projectDatabases) { this.projectDatabases = projectDatabases; }
+    public String getProjectBuildTools() { return projectBuildTools; }
+    public void setProjectBuildTools(String projectBuildTools) { this.projectBuildTools = projectBuildTools; }
+    public String getProjectArchitecture() { return projectArchitecture; }
+    public void setProjectArchitecture(String projectArchitecture) { this.projectArchitecture = projectArchitecture; }
+    public String getProjectSummary() { return projectSummary; }
+    public void setProjectSummary(String projectSummary) { this.projectSummary = projectSummary; }
+    public Integer getFilesScannedCount() { return filesScannedCount; }
+    public void setFilesScannedCount(Integer filesScannedCount) { this.filesScannedCount = filesScannedCount; }
+    public Long getTotalLinesOfCode() { return totalLinesOfCode; }
+    public void setTotalLinesOfCode(Long totalLinesOfCode) { this.totalLinesOfCode = totalLinesOfCode; }
+    public String getCweId() { return cweId; }
+    public void setCweId(String cweId) { this.cweId = cweId; }
+    public String getRuleId() { return ruleId; }
+    public void setRuleId(String ruleId) { this.ruleId = ruleId; }
 
     public Double getSbflOchiaiScore() { return sbflOchiaiScore; }
     public void setSbflOchiaiScore(Double sbflOchiaiScore) { this.sbflOchiaiScore = sbflOchiaiScore; }

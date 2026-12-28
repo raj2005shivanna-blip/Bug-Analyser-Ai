@@ -116,6 +116,9 @@ public class AdvancedAnalyticsController {
     // 15. Human Feedback Loop
     @PostMapping("/feedback/{bugId}")
     public ResponseEntity<BugFeedback> submitFeedback(@PathVariable String bugId, @RequestBody BugFeedback feedback) {
+        if (feedback.getId() == null || feedback.getId().isBlank()) {
+            feedback.setId(java.util.UUID.randomUUID().toString());
+        }
         feedback.setBugId(bugId);
         BugFeedback saved = feedbackRepository.save(feedback);
         return ResponseEntity.ok(saved);

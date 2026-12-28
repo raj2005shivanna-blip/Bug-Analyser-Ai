@@ -70,18 +70,25 @@ public class HealthController {
 
     @ResponseBody
     @PostMapping("/api/repo/autofix")
-    public Object triggerRepoAutofix(@RequestBody Map<String, String> payload) {
+    public ResponseEntity<?> triggerRepoAutofix(@RequestBody Map<String, String> payload) {
         String repoUrl = payload.get("repoUrl");
-        if (repoUrl == null || !repoUrl.matches("^https://github\\.com/[\\w-]+/[\\w.-]+(?:\\.git)?$")) {
-            return ResponseEntity.badRequest().body(Map.of("error", "Invalid GitHub repository URL"));
+        if (repoUrl != null) {
+            repoUrl = repoUrl.trim().replaceAll("/+$", "");
+        }
+        if (repoUrl == null || !repoUrl.matches("^https://github\\.com/[\\w.-]+/[\\w.-]+(?:\\.git)?$")) {
+            return ResponseEntity.badRequest().body(Map.of("error", "Invalid GitHub repository URL. Expected: https://github.com/owner/repo"));
         }
         bugRepository.deleteAll(); // Clear old executions
-        return gitAutomationService.cloneAndFix(repoUrl).join();
+        Map<String, Object> result = gitAutomationService.cloneAndFix(repoUrl).join();
+        if ("FAILED".equals(result.get("status"))) {
+            return ResponseEntity.internalServerError().body(result);
+        }
+        return ResponseEntity.ok(result);
     }
 
     @PostMapping("/api/zip/autofix")
     public ResponseEntity<?> triggerZipAutofix(@RequestParam("file") MultipartFile file) {
-        if (file.isEmpty() || !Objects.requireNonNull(file.getOriginalFilename()).endsWith(".zip")) {
+        if (file.isEmpty() || file.getOriginalFilename() == null || !file.getOriginalFilename().toLowerCase().endsWith(".zip")) {
             return ResponseEntity.badRequest().body(Map.of("error", "Please upload a valid .zip file"));
         }
         try {
@@ -100,7 +107,7 @@ public class HealthController {
     @GetMapping("/api/report/summary")
     public Map<String, Object> getAuditReport() {
         List<BugReport> allBugs = bugRepository.findAll();
-        long totalFixed = allBugs.stream().filter(b -> b.getStatus().contains("RESOLVED")).count();
+        long totalFixed = allBugs.stream().filter(b -> b.getStatus() != null && b.getStatus().contains("RESOLVED")).count();
         int totalTokens = allBugs.stream().mapToInt(BugReport::getTokensUsed).sum();
         
         Map<String, Object> report = new HashMap<>();
@@ -110,7 +117,7 @@ public class HealthController {
         report.put("totalTokensConsumed", totalTokens);
         report.put("estimatedHoursSaved", (totalFixed * 2.5) + " Hours");
         report.put("auditTimestamp", new Date().toString());
-        report.put("fixedDefectsList", allBugs.stream().filter(b -> b.getStatus().contains("RESOLVED")).map(BugReport::getTitle).toList());
+        report.put("fixedDefectsList", allBugs.stream().filter(b -> b.getStatus() != null && b.getStatus().contains("RESOLVED")).map(BugReport::getTitle).toList());
         return report;
     }
 

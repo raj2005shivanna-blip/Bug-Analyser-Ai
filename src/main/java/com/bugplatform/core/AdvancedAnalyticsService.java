@@ -157,7 +157,8 @@ public class AdvancedAnalyticsService {
         for (BugReport b : all) {
             CompilationUnit ast = parseCode(b.getOriginalCode());
             if (ast != null) {
-                if (!ast.findAll(com.github.javaparser.ast.expr.NullLiteralExpr.class).isEmpty() || b.getDescription().toLowerCase().contains("null")) {
+                if (!ast.findAll(com.github.javaparser.ast.expr.NullLiteralExpr.class).isEmpty()
+                        || (b.getDescription() != null && b.getDescription().toLowerCase().contains("null"))) {
                     nullIssues++;
                 }
                 if (!ast.findAll(com.github.javaparser.ast.stmt.ForStmt.class).isEmpty() || !ast.findAll(com.github.javaparser.ast.stmt.WhileStmt.class).isEmpty()) {
