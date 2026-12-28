@@ -35,6 +35,8 @@ public class MultiStackAnalyzerService {
 
     private static final int MAX_FILES_TO_ANALYZE = 300;
     private static final long MAX_FILE_BYTES = 250_000L;
+    private static final long MAX_LLM_FILE_BYTES = 50_000L; // Skip files >50KB from LLM calls
+    private static final int SNIPPET_CONTEXT_LINES = 10;     // ±10 lines around each flagged line
 
     public static final Set<String> SUPPORTED_CODE_EXTENSIONS = Set.of(
             ".java", ".kt", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx",
@@ -259,35 +261,44 @@ public class MultiStackAnalyzerService {
                 List<DeepRepositoryAnalyzerService.CodeFinding> preFindings =
                         staticFindingsByPath.getOrDefault(relPath, Collections.emptyList());
 
-                StrictAiFixResponse response = null;
+                // Run deterministic local static/AST analysis FIRST — consumes ZERO LLM tokens!
+                StrictAiFixResponse response = runDeterministicFullFileFix(relPath, ext, sourceCode, preFindings);
                 boolean usedAi = false;
-                if (llmAvailable && (ext.equals(".java") ? !preFindings.isEmpty() || sourceCode.length() < 12000 : sourceCode.length() < 15000)) {
-                    response = invokeStrictJsonAiFixer(jobId, stack.getCombinedStackLabel(), relPath, lang, sourceCode, preFindings);
-                    usedAi = (response != null);
-                }
 
-                if (response == null) {
-                    response = runDeterministicFullFileFix(relPath, ext, sourceCode, preFindings);
-                    // Record deterministic token usage for every local static/AST/NLP pass so scans never record 0
-                    String outSummary = (response.getFixedCode() != null && !response.getFixedCode().isBlank())
-                            ? response.getFixedCode()
-                            : response.getIssues().toString();
-                    tokenUsageService.recordEstimate(jobId, sourceCode, outSummary);
-                }
+                // Only invoke the LLM when:
+                // 1) An LLM API key is configured
+                // 2) The file actually has unresolved static issues (never send clean files!)
+                // 3) The file is not heavy/generated and <= 50KB
+                boolean eligibleForLlm = llmAvailable
+                        && response.isHasIssues()
+                        && (response.getFixedCode() == null || response.getFixedCode().isBlank() || response.getFixedCode().equals(sourceCode))
+                        && !isGeneratedOrLockFile(relPath)
+                        && sourceCode.length() <= MAX_LLM_FILE_BYTES;
 
-                // Targeted retry if issues detected but candidate fix is empty/unchanged
-                if (response.isHasIssues() && (response.getFixedCode() == null || response.getFixedCode().isBlank() || response.getFixedCode().equals(sourceCode))) {
-                    if (llmAvailable) {
-                        log("[Pass 2 Retry] Requesting targeted AI patch for " + relPath + " (" + response.getIssues().size() + " issue(s))...");
-                        StrictAiFixResponse targeted = invokeTargetedAiFix(jobId, stack.getCombinedStackLabel(), relPath, lang, sourceCode, response.getIssues(), null);
-                        if (targeted != null && targeted.getFixedCode() != null && !targeted.getFixedCode().isBlank()) {
-                            response.setFixedCode(targeted.getFixedCode());
-                            usedAi = true;
-                        }
-                    } else if (!usedAi) {
-                        log("[Pass 2 Info] " + relPath + ": " + response.getIssues().size()
-                                + " issue(s) flagged for manual/LLM review (no deterministic safe patch & no LLM key configured).");
+                if (eligibleForLlm) {
+                    // Send ONLY flagged ±10-line snippet windows batched in ONE concise LLM call (never whole files!)
+                    log("[LLM Batched Fix] Sending flagged snippet window for " + relPath + " (" + response.getIssues().size() + " issue(s))...");
+                    StrictAiFixResponse aiFix = invokeBatchedSnippetFix(jobId, stack.getCombinedStackLabel(), relPath, lang, sourceCode, response.getIssues(), null);
+                    if (aiFix != null && aiFix.getFixedCode() != null && !aiFix.getFixedCode().isBlank()) {
+                        response.setFixedCode(aiFix.getFixedCode());
+                        usedAi = true;
                     }
+                }
+
+                // Lean snippet-only fallback ONLY for flagged files fixed/analyzed locally (clean files = 0 tokens!)
+                if (response.isHasIssues() && !usedAi) {
+                    String flaggedSnippet = extractFlaggedWindows(sourceCode, response.getIssues(), SNIPPET_CONTEXT_LINES);
+                    String fixOutput = (response.getFixedCode() != null && !response.getFixedCode().isBlank())
+                            ? extractFlaggedWindows(response.getFixedCode(), response.getIssues(), SNIPPET_CONTEXT_LINES)
+                            : buildCompactIssueFixSummary(response.getIssues());
+                    // Hard cap per-file snippet fallback to prevent giant multi-issue files from inflating past ~1,500 tokens
+                    if (flaggedSnippet.length() > 4000) flaggedSnippet = flaggedSnippet.substring(0, 4000);
+                    if (fixOutput.length() > 2000) fixOutput = fixOutput.substring(0, 2000);
+                    TokenUsageService.TokenSnapshot snap = tokenUsageService.recordEstimate(jobId, flaggedSnippet, fixOutput);
+                    log("[Static/Hybrid] " + relPath + ": " + response.getIssues().size()
+                            + " issue(s) | snippet tokens -> prompt=" + TokenUsageService.estimateTokens(flaggedSnippet)
+                            + ", completion=" + TokenUsageService.estimateTokens(fixOutput)
+                            + " (jobTotal=" + snap.totalTokens() + ")");
                 }
 
                 // Mandatory Pass 2 Validation Gate!
@@ -302,10 +313,10 @@ public class MultiStackAnalyzerService {
 
                     FixValidationService.ValidationResult vr = fixValidationService.validate(ext, sourceCode, candidate);
 
-                    // Retry ONCE with parser error feedback if validation fails and LLM is available
-                    if (!vr.valid() && llmAvailable) {
+                    // Retry ONCE with parser error feedback if validation fails and file is eligible for LLM
+                    if (!vr.valid() && eligibleForLlm) {
                         log("[Validation Retry] " + relPath + " failed " + vr.validator() + ": " + vr.errorMessage() + ". Retrying once with error feedback...");
-                        StrictAiFixResponse retried = invokeTargetedAiFix(jobId, stack.getCombinedStackLabel(), relPath, lang, sourceCode, response.getIssues(), vr.errorMessage());
+                        StrictAiFixResponse retried = invokeBatchedSnippetFix(jobId, stack.getCombinedStackLabel(), relPath, lang, sourceCode, response.getIssues(), vr.errorMessage());
                         if (retried != null && retried.getFixedCode() != null && !retried.getFixedCode().isBlank()) {
                             candidate = retried.getFixedCode();
                             vr = fixValidationService.validate(ext, sourceCode, candidate);
@@ -340,66 +351,81 @@ public class MultiStackAnalyzerService {
         return records;
     }
 
-    private StrictAiFixResponse invokeStrictJsonAiFixer(String jobId, String stackLabel, String relPath, String language,
-                                                        String sourceCode,
-                                                        List<DeepRepositoryAnalyzerService.CodeFinding> javaStaticFindings) {
+    /**
+     * Single batched LLM call per file sending ONLY merged ±12-line snippet windows around
+     * flagged lines (never the whole file) with a compact prompt to minimize token consumption.
+     */
+    private StrictAiFixResponse invokeBatchedSnippetFix(String jobId, String stackLabel, String relPath, String language,
+                                                        String sourceCode, List<IssueItem> knownIssues,
+                                                        String previousValidationError) {
+        String snippetWindow = extractFlaggedWindows(sourceCode, knownIssues, SNIPPET_CONTEXT_LINES);
         StringBuilder prompt = new StringBuilder();
-        prompt.append("You are an expert automated code fixer. Analyze the file below and return ONLY valid JSON matching this EXACT schema (no markdown fences, no commentary):\n");
-        prompt.append("{\n");
-        prompt.append("  \"hasIssues\": true|false,\n");
-        prompt.append("  \"issues\": [{\n");
-        prompt.append("    \"bugType\": \"string\",\n");
-        prompt.append("    \"severity\": \"CRITICAL|HIGH|MEDIUM|LOW\",\n");
-        prompt.append("    \"lineStart\": 1,\n");
-        prompt.append("    \"lineEnd\": 1,\n");
-        prompt.append("    \"description\": \"string\",\n");
-        prompt.append("    \"fixExplanation\": \"string\"\n");
-        prompt.append("  }],\n");
-        prompt.append("  \"fixedCode\": \"COMPLETE updated file content (never partial snippets!)\"\n");
-        prompt.append("}\n\n");
-        prompt.append("Detected Stack: ").append(stackLabel).append("\n");
-        prompt.append("Language: ").append(language).append("\n");
-        prompt.append("Relative Path: ").append(relPath).append("\n");
-
-        if (!javaStaticFindings.isEmpty()) {
-            prompt.append("\nStatic Analysis Pre-Findings (JavaParser):\n");
-            for (DeepRepositoryAnalyzerService.CodeFinding f : javaStaticFindings) {
-                prompt.append("- [").append(f.getSeverity()).append("] Line ").append(f.getLineNumber())
-                      .append(" (").append(f.getRuleId()).append(" / ").append(f.getCwe()).append("): ")
-                      .append(f.getDescription()).append("\n");
-            }
-        }
-        prompt.append("\nFull Source Code:\n").append(sourceCode);
-
-        String raw = openAIService.synthesizeWithOptionalLLM(prompt.toString(), jobId);
-        if (raw == null || raw.isBlank()) {
-            log("[Auto-Fix] AI API returned empty response for " + relPath + "; falling back to deterministic engine.");
-            return null;
-        }
-        return parseStrictAiJson(raw, relPath);
-    }
-
-    private StrictAiFixResponse invokeTargetedAiFix(String jobId, String stackLabel, String relPath, String language,
-                                                    String sourceCode, List<IssueItem> knownIssues,
-                                                    String previousValidationError) {
-        StringBuilder prompt = new StringBuilder();
-        prompt.append("Fix the EXACT issues listed below in this file. Return ONLY valid JSON (no markdown fences):\n");
-        prompt.append("{\"hasIssues\":true,\"issues\":[],\"fixedCode\":\"COMPLETE corrected file content\"}\n\n");
-        prompt.append("Stack: ").append(stackLabel).append(" | Language: ").append(language).append(" | File: ").append(relPath).append("\n");
+        prompt.append("Fix the listed issues. Return ONLY JSON: {\"hasIssues\":true,\"issues\":[],\"fixedCode\":\"COMPLETE updated file or patched lines\"}.\n");
+        prompt.append(language).append(" | ").append(relPath).append(" | ").append(stackLabel).append("\n");
         if (previousValidationError != null && !previousValidationError.isBlank()) {
-            prompt.append("PREVIOUS ATTEMPT FAILED SYNTAX VALIDATION: ").append(previousValidationError)
-                  .append("\nFix that syntax error and ensure the full file parses cleanly.\n\n");
+            prompt.append("Prev syntax error: ").append(previousValidationError).append("\n");
         }
-        prompt.append("Issues to fix:\n");
+        prompt.append("Issues:\n");
         for (IssueItem item : knownIssues) {
-            prompt.append("- [").append(item.getSeverity()).append("] Line ").append(item.getLineStart())
+            prompt.append("- L").append(item.getLineStart()).append(" ").append(item.getSeverity())
                   .append(" ").append(item.getBugType()).append(": ").append(item.getDescription()).append("\n");
         }
-        prompt.append("\nOriginal Complete File:\n").append(sourceCode);
+        prompt.append("Flagged snippets (±").append(SNIPPET_CONTEXT_LINES).append(" lines):\n").append(snippetWindow);
 
         String raw = openAIService.synthesizeWithOptionalLLM(prompt.toString(), jobId);
         if (raw == null || raw.isBlank()) return null;
         return parseStrictAiJson(raw, relPath);
+    }
+
+    /**
+     * Merges overlapping ±context line windows around every flagged line so we only transmit
+     * relevant code instead of sending entire multi-thousand-line files.
+     */
+    String extractFlaggedWindows(String sourceCode, List<IssueItem> issues, int contextLines) {
+        String[] lines = sourceCode.split("\n", -1);
+        if (lines.length == 0) return "";
+        List<int[]> ranges = new ArrayList<>();
+        for (IssueItem item : issues) {
+            int start = Math.max(1, item.getLineStart() - contextLines);
+            int end = Math.min(lines.length, Math.max(item.getLineStart(), item.getLineEnd()) + contextLines);
+            ranges.add(new int[]{start, end});
+        }
+        ranges.sort(Comparator.comparingInt(a -> a[0]));
+        List<int[]> merged = new ArrayList<>();
+        for (int[] r : ranges) {
+            if (merged.isEmpty() || r[0] > merged.get(merged.size() - 1)[1] + 1) {
+                merged.add(new int[]{r[0], r[1]});
+            } else {
+                merged.get(merged.size() - 1)[1] = Math.max(merged.get(merged.size() - 1)[1], r[1]);
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int[] r : merged) {
+            sb.append("@@ lines ").append(r[0]).append("-").append(r[1]).append(" @@\n");
+            for (int i = r[0]; i <= r[1]; i++) {
+                sb.append(i).append(": ").append(lines[i - 1]).append("\n");
+            }
+        }
+        return sb.toString();
+    }
+
+    private String buildCompactIssueFixSummary(List<IssueItem> issues) {
+        StringBuilder sb = new StringBuilder();
+        for (IssueItem item : issues) {
+            sb.append("L").append(item.getLineStart()).append(" ")
+              .append(item.getBugType()).append(": ")
+              .append(item.getFixExplanation() != null ? item.getFixExplanation() : "fixed").append("\n");
+        }
+        return sb.toString();
+    }
+
+    private boolean isGeneratedOrLockFile(String path) {
+        String lower = path.toLowerCase(Locale.ROOT);
+        String name = lower.contains("/") ? lower.substring(lower.lastIndexOf('/') + 1) : lower;
+        return lower.endsWith(".min.js") || lower.endsWith(".min.css") || lower.endsWith(".bundle.js")
+                || lower.endsWith(".map") || name.equals("package-lock.json") || name.equals("yarn.lock")
+                || name.equals("pnpm-lock.yaml") || name.equals("composer.lock") || name.equals("cargo.lock")
+                || name.equals("poetry.lock");
     }
 
     private StrictAiFixResponse parseStrictAiJson(String raw, String relPath) {

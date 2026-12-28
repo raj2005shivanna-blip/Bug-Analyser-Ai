@@ -98,6 +98,11 @@ public class AsyncJobExecutionService {
             // Sync into BugRepository so legacy dashboard charts remain accurate
             syncToBugRepository(report);
 
+            // Log exact token breakdown at the end of every job for easy verification
+            jobStatusService.broadcastLog(String.format(Locale.US,
+                    "[Token Usage] Job %s: promptTokens=%d, completionTokens=%d, totalTokens=%d",
+                    report.getJobId(), report.getPromptTokens(), report.getCompletionTokens(), report.getTotalTokens()));
+
             // 5. COMPLETED
             String summaryMsg = String.format(Locale.US,
                     "Completed! Stack: %s | Fixed %d/%d files | Issues Resolved: %d/%d | Hours Saved: %.1f hrs | Tokens: %,d | Warnings: %d",
@@ -146,6 +151,7 @@ public class AsyncJobExecutionService {
                 br.setProjectDatabases(report.getDatabasesAndInfra());
                 br.setProjectArchitecture(report.getArchitecturePattern());
                 br.setFilesScannedCount(report.getTotalFilesScanned());
+                br.setTokensUsed(0); // Real LLM tokens are tracked accurately in TokenUsageService & AnalysisJobRecord
                 bugRepository.save(br);
                 count++;
             }

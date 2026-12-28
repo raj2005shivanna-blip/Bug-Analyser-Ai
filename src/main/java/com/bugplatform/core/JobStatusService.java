@@ -92,6 +92,8 @@ public class JobStatusService {
         public long getTotalPromptTokens() { return totalPromptTokens; }
         public long getTotalCompletionTokens() { return totalCompletionTokens; }
         public long getTotalTokensConsumed() { return totalTokensConsumed; }
+        public long getTokensConsumed() { return totalTokensConsumed; }
+        public long getTotalTokens() { return jobTokensUsed; }
         public String getStartedAt() { return startedAt; }
         public String getUpdatedAt() { return updatedAt; }
         public String getCompletedAt() { return completedAt; }

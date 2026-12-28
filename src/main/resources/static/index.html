@@ -1151,6 +1151,7 @@
                         <div>Prompt Tokens: <strong id="tooltipPromptTokens" style="color:#38bdf8;">0</strong></div>
                         <div>Completion Tokens: <strong id="tooltipCompletionTokens" style="color:#a855f7;">0</strong></div>
                         <div style="border-top:1px solid rgba(148,163,184,0.25); margin-top:4px; padding-top:4px;">Total: <strong id="tooltipTotalTokens" style="color:#10b981;">0</strong></div>
+                        <div style="font-size:0.66rem; color:#94a3b8; margin-top:3px;">Clean files use 0 tokens; flagged snippets tracked</div>
                     </div>
                 </div>
                 <div class="metric-card">
@@ -2042,92 +2043,92 @@
                         </div>
                     ` : '';
 
-                    bugList.innerHTML = stackBanner + currentBugs.map(bug => `
-                        <div class="bug-item ${(bug.status || '').includes('RESOLVED') ? 'RESOLVED' : ''}">
-                        <div class="bug-header" style="gap:10px; flex-wrap:wrap;">
-                            <span>${escapeHtml(bug.title)}</span>
-                            <div style="display:flex; gap:6px; align-items:center;">
-                                ${bug.severity ? `<span class="badge" style="background:${severityColor(bug.severity)}22; color:${severityColor(bug.severity)}; border:1px solid ${severityColor(bug.severity)};">${escapeHtml(bug.severity)}</span>` : ''}
-                                ${bug.cweId ? `<span class="badge" style="background:rgba(148,163,184,0.15); color:#cbd5e1; border:1px solid #475569;">${escapeHtml(bug.cweId)}</span>` : ''}
-                                <span class="badge ${(bug.status || '').includes('RESOLVED') ? 'RESOLVED' : ''}">${escapeHtml(bug.status)}</span>
+                    // Group identical defects by (fileLocation + rule/category) into clean expandable cards
+                    const bugGroups = new Map();
+                    currentBugs.forEach(b => {
+                        const ruleKey = (b.ruleId || b.rootCause || b.title || 'ISSUE').trim();
+                        const fileKey = (b.fileLocation || 'Unknown').trim();
+                        const groupKey = `${fileKey}::${ruleKey}`;
+                        if (!bugGroups.has(groupKey)) {
+                            bugGroups.set(groupKey, { primary: b, items: [], lines: [] });
+                        }
+                        const g = bugGroups.get(groupKey);
+                        g.items.push(b);
+                        if (b.lineNumber && b.lineNumber !== '-') g.lines.push(b.lineNumber);
+                    });
+
+                    bugList.innerHTML = stackBanner + Array.from(bugGroups.values()).map(group => {
+                        const bug = group.primary;
+                        const occCount = group.items.length;
+                        const uniqueLines = [...new Set(group.lines)];
+                        const visibleLines = uniqueLines.slice(0, 4).join(', ');
+                        const extraLines = uniqueLines.length > 4 ? uniqueLines.length - 4 : 0;
+                        const sevCol = severityColor(bug.severity);
+                        return `
+                        <details class="bug-item ${(bug.status || '').includes('RESOLVED') ? 'RESOLVED' : ''}" style="padding: 16px 20px;">
+                            <summary style="cursor:pointer; list-style:none;">
+                                <div class="bug-header" style="gap:10px; flex-wrap:wrap; margin-bottom:6px;">
+                                    <span>${escapeHtml(bug.title)}</span>
+                                    <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                                        ${bug.severity ? `<span class="badge" style="background:${sevCol}22; color:${sevCol}; border:1px solid ${sevCol};">${escapeHtml(bug.severity)}</span>` : ''}
+                                        ${bug.cweId ? `<span class="badge" style="background:rgba(148,163,184,0.15); color:#cbd5e1; border:1px solid #475569;">${escapeHtml(bug.cweId)}</span>` : ''}
+                                        ${occCount > 1 ? `<span class="badge" style="background:rgba(168,85,247,0.22); color:#e9d5ff; border:1px solid #a855f7;">${occCount} occurrences</span>` : ''}
+                                        <span class="badge ${(bug.status || '').includes('RESOLVED') ? 'RESOLVED' : ''}">${escapeHtml(bug.status)}</span>
+                                    </div>
+                                </div>
+                                <div class="bug-desc" style="margin-bottom:8px;">${escapeHtml(bug.description)}</div>
+                                <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; font-size:0.76rem;">
+                                    <span style="color:#94a3b8; font-family:monospace;">📁 ${escapeHtml(bug.fileLocation || 'Unknown')}</span>
+                                    ${uniqueLines.length > 0 ? `<span style="color:#7dd3fc; background:rgba(56,189,248,0.12); border:1px solid rgba(56,189,248,0.3); padding:2px 8px; border-radius:999px; font-family:monospace;">Lines: ${escapeHtml(visibleLines)}${extraLines > 0 ? ` +${extraLines} more` : ''}</span>` : ''}
+                                    <span style="color:#6ee7b7; margin-left:auto;">Click to expand diff &amp; details ▾</span>
+                                </div>
+                            </summary>
+
+                            <div style="margin-top:14px; padding-top:12px; border-top:1px solid rgba(148,163,184,0.15);">
+                                ${occCount > 1 ? `<div style="margin-bottom:10px; font-family:monospace; font-size:0.75rem; color:#94a3b8;">
+                                    <strong style="color:#cbd5e1;">All affected lines:</strong> ${uniqueLines.map(ln => `<span style="display:inline-block; margin:2px 4px 2px 0; padding:1px 6px; border-radius:4px; background:rgba(56,189,248,0.12); color:#7dd3fc;">L${escapeHtml(ln)}</span>`).join('')}
+                                </div>` : ''}
+
+                                <div class="ai-metrics-tag" style="display: flex; gap: 15px; flex-wrap: wrap;">
+                                    <span>📊 <strong>Cyclomatic Complexity:</strong> ${escapeHtml(bug.complexityScore)}</span>
+                                    <span><strong>Maintainability:</strong> ${escapeHtml(bug.maintainability)}</span>
+                                    <span><strong>Root Cause:</strong> ${escapeHtml(bug.rootCause || 'Identified')}</span>
+                                </div>
+
+                                ${bug.domainReasoning ? `
+                                <div style="margin-top: 12px; padding: 10px 12px; background: rgba(16, 185, 129, 0.08); border-left: 3px solid #10b981; border-radius: 6px; font-size: 0.82rem; color: #cbd5e1; white-space: pre-wrap;">
+                                    <strong style="color: #10b981;">Fix Summary:</strong> ${escapeHtml(bug.domainReasoning)}
+                                </div>
+                                ` : ''}
+
+                                <div class="diff-container" style="margin-top: 12px; border: 1px solid #334155; border-radius: 8px; overflow: hidden;">
+                                    <div style="background: rgba(248, 113, 113, 0.1); padding: 8px 10px; border-bottom: 1px solid #334155;">
+                                        <strong style="color: #f87171; font-size:0.82rem;">🔴 BEFORE FIXING / DIFF:</strong>
+                                    </div>
+                                    <div class="diff-box removed" style="margin: 0; border: none; border-radius: 0; white-space: pre-wrap;">${escapeHtml(bug.originalCode)}</div>
+                                    <div style="background: rgba(16, 185, 129, 0.1); padding: 8px 10px; border-top: 1px solid #334155; border-bottom: 1px solid #334155;">
+                                        <strong style="color: #10b981; font-size:0.82rem;">🟢 RECOMMENDED / APPLIED FIX:</strong>
+                                    </div>
+                                    <div class="diff-box added" style="margin: 0; border: none; border-radius: 0; white-space: pre-wrap;">${escapeHtml(bug.patchedCode)}</div>
+                                </div>
+
+                                <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px;">
+                                    ${!(bug.status || '').includes('RESOLVED') ?
+                                        `<button class="fix-btn" style="margin: 0;" data-bug-id="${escapeHtml(bug.id)}" onclick="triggerAutoFixById(this.dataset.bugId)">✨ Mark Fixed &amp; Open GitHub PR</button>` :
+                                        `<div style="display: flex; align-items: center; font-size: 0.85rem; color: #10b981; font-weight: bold;">
+                                            ✔ Verified!
+                                            <button data-bug-id="${escapeHtml(bug.id)}" onclick="openPRModalById(this.dataset.bugId)" style="background:transparent; border:1px solid #38bdf8; color:#38bdf8; padding:4px 8px; border-radius:4px; cursor:pointer; margin-left:8px;">View GitHub PR ↗️</button>
+                                         </div>`
+                                    }
+                                    <button data-bug-id="${escapeHtml(bug.id)}" onclick="openDeepIntel(this.dataset.bugId)" style="background:transparent; border:1px solid #a855f7; color:#c084fc; padding:8px 14px; border-radius:6px; cursor:pointer; font-weight: 700;">🔍 Deep Intel</button>
+                                    <button data-bug-id="${escapeHtml(bug.id)}" onclick="inspectDifferentiatorTab('tab-sbfl', this.dataset.bugId)" style="background:rgba(239, 68, 68, 0.15); border:1px solid #ef4444; color:#fca5a5; padding:8px 12px; border-radius:6px; cursor:pointer; font-size:0.8rem; font-weight: 600;">🎯 SBFL Heatmap</button>
+                                    <button data-bug-id="${escapeHtml(bug.id)}" onclick="inspectDifferentiatorTab('tab-taint', this.dataset.bugId)" style="background:rgba(6, 182, 212, 0.15); border:1px solid #06b6d4; color:#67e8f9; padding:8px 12px; border-radius:6px; cursor:pointer; font-size:0.8rem; font-weight: 600;">🌊 Taint Graph</button>
+                                    <button data-bug-id="${escapeHtml(bug.id)}" onclick="inspectDifferentiatorTab('tab-shield', this.dataset.bugId)" style="background:rgba(16, 185, 129, 0.15); border:1px solid #10b981; color:#6ee7b7; padding:8px 12px; border-radius:6px; cursor:pointer; font-size:0.8rem; font-weight: 600;">🛡️ Anti-Pattern Shield</button>
+                                    <button data-bug-id="${escapeHtml(bug.id)}" onclick="inspectDifferentiatorTab('tab-blast', this.dataset.bugId)" style="background:rgba(245, 158, 11, 0.15); border:1px solid #f59e0b; color:#fde047; padding:8px 12px; border-radius:6px; cursor:pointer; font-size:0.8rem; font-weight: 600;">💥 Blast Radius</button>
+                                </div>
                             </div>
-                        </div>
-                        <div class="bug-desc" style="white-space: pre-wrap;">${escapeHtml(bug.description)}</div>
-
-                        <div class="ai-metrics-tag" style="display: flex; gap: 15px; flex-wrap: wrap;">
-                            <span>📊 <strong>Cyclomatic Complexity:</strong> ${escapeHtml(bug.complexityScore)}</span>
-                            <span><strong>Maintainability:</strong> ${escapeHtml(bug.maintainability)}</span>
-                            <span>📁 <strong>Location:</strong> ${escapeHtml(bug.fileLocation || 'Unknown')}:${escapeHtml(bug.lineNumber || '-')}</span>
-                        </div>
-
-                        <!-- AI Reasoning & Classification Badge -->
-                        ${bug.technicalDomain ? `
-                        <div style="margin-top: 15px; padding: 12px; background: rgba(16, 185, 129, 0.08); border-left: 3px solid #10b981; border-radius: 6px;">
-                            <strong style="color: #10b981; font-size: 0.85rem;">🧠 Deep Analysis & Reasoning (${escapeHtml(bug.domainConfidence || 'Verified')})</strong>
-                            <div style="margin-top: 6px; font-size: 0.82rem; color: #cbd5e1; display: grid; grid-template-columns: 1fr 1fr; gap: 6px;">
-                                <div><strong>Primary Domain:</strong> ${escapeHtml(bug.technicalDomain)}</div>
-                                <div><strong>Secondary:</strong> ${escapeHtml(bug.secondaryDomain || 'None')}</div>
-                                <div><strong>Component:</strong> ${escapeHtml(bug.componentName || 'Unknown')}</div>
-                                <div><strong>Function / Scope:</strong> ${escapeHtml(bug.functionName || 'Module Scope')}</div>
-                                <div style="grid-column: span 2; margin-top: 6px; white-space: pre-wrap; line-height: 1.55; background: rgba(2,6,23,0.45); padding: 10px; border-radius: 6px; border: 1px solid rgba(16,185,129,0.2);">${escapeHtml(bug.domainReasoning || 'Analyzed via deterministic AST & static analysis.')}</div>
-                            </div>
-                        </div>
-                        ` : ''}
-
-                        <!-- Industry-Grade Differentiator Intelligence -->
-                        <div style="margin-top: 15px; padding: 12px; background: rgba(168, 85, 247, 0.08); border: 1px solid rgba(168, 85, 247, 0.25); border-radius: 8px;">
-                            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-                                <strong style="color: #c084fc; font-size: 0.85rem;">⚡ Formal Program Analysis Metrics</strong>
-                                <span class="badge" style="background: rgba(168, 85, 247, 0.2); color: #c084fc;">Deterministic Engine</span>
-                            </div>
-                            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; font-size: 0.8rem; color: #cbd5e1;">
-                                <div>🎯 <strong>Ochiai Score:</strong> <span style="color:#f87171; font-weight:bold;">${bug.sbflOchiaiScore !== null && bug.sbflOchiaiScore !== undefined ? Number(bug.sbflOchiaiScore).toFixed(3) : 'N/A (Non-Java)'}</span></div>
-                                <div>🛡️ <strong>Patch Safety Shield:</strong> <span style="color:#10b981; font-weight:bold;">${escapeHtml(bug.shieldStatus || 'ANALYZED')}</span></div>
-                                <div>💥 <strong>Blast Radius Risk:</strong> <span style="color:#f59e0b; font-weight:bold;">${escapeHtml(bug.blastRadiusScore ?? 0)}% Impact</span></div>
-                                <div>🌊 <strong>Trace Summary:</strong> <span style="color:#38bdf8;">${escapeHtml(bug.taintPathSummary || 'Verified')}</span></div>
-                            </div>
-                        </div>
-
-                        <!-- LIVE FIX TRACKER PIPELINE -->
-                        <div class="tracker-pipeline">
-                            <div class="tracker-step completed">Detection<br><span style="color:#94a3b8; font-weight:normal;">Verified</span></div>
-                            <div class="tracker-step completed">Location<br><span style="color:#38bdf8; font-weight:bold; font-size:0.7rem;">${escapeHtml(bug.fileLocation ? bug.fileLocation.split('/').pop() : 'Unknown')} : L${escapeHtml(bug.lineNumber || '-')}</span></div>
-                            <div class="tracker-step completed">Root Cause<br><span style="color:#94a3b8; font-weight:normal; font-size:0.6rem;">${escapeHtml(bug.rootCause || 'Identified')}</span></div>
-                            <div class="tracker-step ${(bug.status || '').includes('RESOLVED') ? 'completed' : 'active'}">Fix<br><span style="color:#94a3b8; font-weight:normal;">Generated</span></div>
-                            <div class="tracker-step ${(bug.status || '').includes('RESOLVED') ? 'completed' : ''}">Patch<br><span style="color:#94a3b8; font-weight:normal;">${(bug.status || '').includes('RESOLVED') ? 'Applied' : 'Ready'}</span></div>
-                            <div class="tracker-step ${(bug.status || '').includes('RESOLVED') ? 'verified' : ''}">Verify<br><span style="color:#94a3b8; font-weight:normal;">${(bug.status || '').includes('RESOLVED') ? 'Passed' : 'Review'}</span></div>
-                        </div>
-
-                        <div class="diff-container" style="margin-top: 15px; border: 1px solid #334155; border-radius: 8px; overflow: hidden;">
-                            <div style="background: rgba(248, 113, 113, 0.1); padding: 10px; border-bottom: 1px solid #334155;">
-                                <strong style="color: #f87171;">🔴 BEFORE FIXING (Detected Code):</strong>
-                            </div>
-                            <div class="diff-box removed" style="margin: 0; border: none; border-radius: 0; white-space: pre-wrap;">${escapeHtml(bug.originalCode)}</div>
-                            
-                            <div style="background: rgba(16, 185, 129, 0.1); padding: 10px; border-top: 1px solid #334155; border-bottom: 1px solid #334155;">
-                                <strong style="color: #10b981;">🟢 RECOMMENDED / APPLIED FIX:</strong>
-                            </div>
-                            <div class="diff-box added" style="margin: 0; border: none; border-radius: 0; white-space: pre-wrap;">${escapeHtml(bug.patchedCode)}</div>
-                        </div>
-
-                        <div class="diff-box test-box" style="margin-top: 15px; white-space: pre-wrap;"><strong>🧪 Regression / Verification Test:</strong>\n${escapeHtml(bug.unitTestCode)}</div>
-
-                        <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 15px;">
-                            ${!(bug.status || '').includes('RESOLVED') ? 
-                                `<button class="fix-btn" style="margin: 0;" data-bug-id="${escapeHtml(bug.id)}" onclick="triggerAutoFixById(this.dataset.bugId)">✨ Mark Fixed & Open GitHub PR</button>` : 
-                                `<div style="display: flex; align-items: center; font-size: 0.85rem; color: #10b981; font-weight: bold;">
-                                    ✔ Verified! 
-                                    <button data-bug-id="${escapeHtml(bug.id)}" onclick="openPRModalById(this.dataset.bugId)" style="background:transparent; border:1px solid #38bdf8; color:#38bdf8; padding:4px 8px; border-radius:4px; cursor:pointer; margin-left:8px;">View GitHub PR ↗️</button>
-                                 </div>`
-                            }
-                            <button data-bug-id="${escapeHtml(bug.id)}" onclick="openDeepIntel(this.dataset.bugId)" style="background:transparent; border:1px solid #a855f7; color:#c084fc; padding:8px 14px; border-radius:6px; cursor:pointer; font-weight: 700;">🔍 Deep Intel</button>
-                            <button data-bug-id="${escapeHtml(bug.id)}" onclick="inspectDifferentiatorTab('tab-sbfl', this.dataset.bugId)" style="background:rgba(239, 68, 68, 0.15); border:1px solid #ef4444; color:#fca5a5; padding:8px 12px; border-radius:6px; cursor:pointer; font-size:0.8rem; font-weight: 600;">🎯 SBFL Heatmap</button>
-                            <button data-bug-id="${escapeHtml(bug.id)}" onclick="inspectDifferentiatorTab('tab-taint', this.dataset.bugId)" style="background:rgba(6, 182, 212, 0.15); border:1px solid #06b6d4; color:#67e8f9; padding:8px 12px; border-radius:6px; cursor:pointer; font-size:0.8rem; font-weight: 600;">🌊 Taint Graph</button>
-                            <button data-bug-id="${escapeHtml(bug.id)}" onclick="inspectDifferentiatorTab('tab-shield', this.dataset.bugId)" style="background:rgba(16, 185, 129, 0.15); border:1px solid #10b981; color:#6ee7b7; padding:8px 12px; border-radius:6px; cursor:pointer; font-size:0.8rem; font-weight: 600;">🛡️ Anti-Pattern Shield</button>
-                            <button data-bug-id="${escapeHtml(bug.id)}" onclick="inspectDifferentiatorTab('tab-blast', this.dataset.bugId)" style="background:rgba(245, 158, 11, 0.15); border:1px solid #f59e0b; color:#fde047; padding:8px 12px; border-radius:6px; cursor:pointer; font-size:0.8rem; font-weight: 600;">💥 Blast Radius</button>
-                        </div>
-                    </div>
-                `).join('');
+                        </details>`;
+                    }).join('');
                 }
                 
                 if (currentBugs.length > 0) {
@@ -2358,17 +2359,47 @@
                         html += `<div style="font-size:0.76rem; color:#94a3b8; margin-top:4px;">Skipped: ${escapeHtml(entry.skipReason)}</div>`;
                     }
 
+                    // Group identical issues within the same file by rule/category (bugType)
+                    const groupedIssues = new Map();
                     (entry.issues || []).forEach(iss => {
-                        const sevCol = severityColor(iss.severity);
-                        html += `<div style="margin-top:8px; padding:8px 10px; background:rgba(15,23,42,0.75); border-radius:5px; font-size:0.8rem;">
-                            <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin-bottom:3px;">
-                                <span class="badge" style="background:${sevCol}22; color:${sevCol}; border:1px solid ${sevCol}; font-size:0.68rem;">${escapeHtml(iss.severity)}</span>
-                                <strong style="color:#e2e8f0;">${escapeHtml(iss.bugType)}</strong>
-                                <span style="color:#94a3b8; font-size:0.72rem;">(Line ${escapeHtml(iss.lineStart)}${iss.lineEnd && iss.lineEnd !== iss.lineStart ? '-' + escapeHtml(iss.lineEnd) : ''})</span>
-                            </div>
-                            <div style="color:#cbd5e1;">${escapeHtml(iss.description)}</div>
-                            ${iss.fixExplanation ? `<div style="color:#6ee7b7; margin-top:3px;"><strong>Fix:</strong> ${escapeHtml(iss.fixExplanation)}</div>` : ''}
-                        </div>`;
+                        const key = `${(iss.severity || 'MEDIUM').toUpperCase()}::${(iss.bugType || 'ISSUE').trim()}`;
+                        if (!groupedIssues.has(key)) {
+                            groupedIssues.set(key, {
+                                severity: iss.severity || 'MEDIUM',
+                                bugType: iss.bugType || 'ISSUE',
+                                description: iss.description || '',
+                                fixExplanation: iss.fixExplanation || '',
+                                lines: [],
+                                items: []
+                            });
+                        }
+                        const g = groupedIssues.get(key);
+                        if (iss.lineStart !== undefined && iss.lineStart !== null) g.lines.push(iss.lineStart);
+                        g.items.push(iss);
+                    });
+
+                    groupedIssues.forEach(g => {
+                        const sevCol = severityColor(g.severity);
+                        const uniqueLines = [...new Set(g.lines)].sort((a, b) => a - b);
+                        const visibleLines = uniqueLines.slice(0, 4).join(', ');
+                        const extraCount = uniqueLines.length > 4 ? uniqueLines.length - 4 : 0;
+                        const occCount = g.items.length;
+
+                        html += `<details style="margin-top:8px; background:rgba(15,23,42,0.78); border:1px solid rgba(255,255,255,0.06); border-left:3px solid ${sevCol}; border-radius:6px; overflow:hidden;">
+                            <summary style="cursor:pointer; padding:8px 10px; font-size:0.8rem; list-style:none;">
+                                <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin-bottom:4px;">
+                                    <span class="badge" style="background:${sevCol}22; color:${sevCol}; border:1px solid ${sevCol}; font-size:0.68rem;">${escapeHtml(g.severity)}</span>
+                                    <strong style="color:#e2e8f0;">${escapeHtml(g.bugType)}</strong>
+                                    ${occCount > 1 ? `<span class="badge" style="background:rgba(168,85,247,0.2); color:#d8b4fe; border:1px solid rgba(168,85,247,0.45); font-size:0.67rem;">${occCount} occurrences</span>` : ''}
+                                    <span style="color:#7dd3fc; background:rgba(56,189,248,0.1); border:1px solid rgba(56,189,248,0.28); padding:1px 7px; border-radius:999px; font-family:monospace; font-size:0.69rem;">Lines: ${escapeHtml(visibleLines)}${extraCount > 0 ? ` +${extraCount} more` : ''}</span>
+                                </div>
+                                <div style="color:#cbd5e1;">${escapeHtml(g.description)}</div>
+                                ${g.fixExplanation ? `<div style="color:#6ee7b7; margin-top:3px;"><strong>Fix:</strong> ${escapeHtml(g.fixExplanation)}</div>` : ''}
+                            </summary>
+                            ${occCount > 1 ? `<div style="padding:6px 12px 8px 12px; border-top:1px solid rgba(148,163,184,0.12); background:rgba(2,6,23,0.45); font-family:monospace; font-size:0.74rem; color:#94a3b8;">
+                                <strong style="color:#cbd5e1;">All affected lines:</strong> ${uniqueLines.map(ln => `<span style="display:inline-block; margin:2px 4px 2px 0; padding:1px 6px; border-radius:4px; background:rgba(56,189,248,0.12); color:#7dd3fc;">L${escapeHtml(ln)}</span>`).join('')}
+                            </div>` : ''}
+                        </details>`;
                     });
 
                     if (entry.unifiedDiff) {

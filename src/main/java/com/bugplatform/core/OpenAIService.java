@@ -161,7 +161,8 @@ public class OpenAIService {
         if (geminiKey != null && !geminiKey.isBlank()) {
             String url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=" + geminiKey;
             Map<String, Object> body = Map.of(
-                    "contents", List.of(Map.of("parts", List.of(Map.of("text", prompt))))
+                    "contents", List.of(Map.of("parts", List.of(Map.of("text", prompt)))),
+                    "generationConfig", Map.of("temperature", 0.1, "maxOutputTokens", 1024)
             );
             HttpHeaders headers = new HttpHeaders();
             headers.setContentType(MediaType.APPLICATION_JSON);
@@ -175,8 +176,9 @@ public class OpenAIService {
             Map<String, Object> body = Map.of(
                     "model", "gpt-4o-mini",
                     "temperature", 0.1,
+                    "max_tokens", 1024,
                     "messages", List.of(
-                            Map.of("role", "system", "content", "You are a senior principal security & software engineer. Be concise, concrete, and accurate."),
+                            Map.of("role", "system", "content", "Return concise valid JSON only. No prose."),
                             Map.of("role", "user", "content", prompt)
                     )
             );

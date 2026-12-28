@@ -51,6 +51,7 @@ public class MetricsController {
         res.put("promptTokens", liveTok.promptTokens());
         res.put("completionTokens", liveTok.completionTokens());
         res.put("tokensConsumed", effectiveTotalTokens);
+        res.put("totalTokens", effectiveTotalTokens);
         res.put("hoursSaved", hoursSaved);
         res.put("jobs", jobs);
         return res;
