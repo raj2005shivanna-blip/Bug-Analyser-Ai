@@ -85,7 +85,14 @@ public class ZipWorkspaceService {
      * Safely extracts a ZIP InputStream into /tmp/bug-analyser/{jobId}/original/ and /fixed/.
      */
     public JobWorkspace createWorkspaceFromStream(InputStream zipInputStream, String originalZipName) throws IOException {
-        String jobId = UUID.randomUUID().toString();
+        return createWorkspaceForJob(UUID.randomUUID().toString(), zipInputStream, originalZipName);
+    }
+
+    /**
+     * Safely extracts a ZIP InputStream using a caller-supplied pre-queued jobId.
+     */
+    public JobWorkspace createWorkspaceForJob(String jobId, InputStream zipInputStream, String originalZipName) throws IOException {
+        validateJobId(jobId);
         Path jobRoot = BASE_WORKSPACE_ROOT.resolve(jobId).toAbsolutePath().normalize();
         Path stagingDir = jobRoot.resolve("_staging").normalize();
         Path originalDir = jobRoot.resolve("original").normalize();

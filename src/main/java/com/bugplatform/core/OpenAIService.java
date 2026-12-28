@@ -144,60 +144,106 @@ public class OpenAIService {
     }
 
     /**
-     * Optionally enhances a summary/explanation using Gemini or OpenAI API if configured via
-     * environment variables. Returns null cleanly if no API key is configured or the call fails.
+     * Optionally enhances a summary/explanation or produces a strict-JSON fix using Gemini or OpenAI API
+     * if configured via environment variables. Implements exponential backoff (up to 3 attempts),
+     * HTTP 429 rate-limit handling (Retry-After), and graceful fallback to null when unreachable.
      */
     public String synthesizeWithOptionalLLM(String prompt) {
         String geminiKey = System.getenv("GEMINI_API_KEY");
         if (geminiKey != null && !geminiKey.isBlank()) {
-            try {
-                RestTemplate rt = buildFastRestTemplate();
-                String url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=" + geminiKey;
-                Map<String, Object> body = Map.of(
-                        "contents", List.of(Map.of("parts", List.of(Map.of("text", prompt))))
-                );
-                HttpHeaders headers = new HttpHeaders();
-                headers.setContentType(MediaType.APPLICATION_JSON);
-                ResponseEntity<String> resp = rt.postForEntity(url, new HttpEntity<>(body, headers), String.class);
-                JsonNode root = objectMapper.readTree(resp.getBody());
-                JsonNode textNode = root.path("candidates").path(0).path("content").path("parts").path(0).path("text");
-                if (!textNode.isMissingNode() && !textNode.asText().isBlank()) {
-                    return textNode.asText().trim();
-                }
-            } catch (Exception ignored) {}
+            String url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=" + geminiKey;
+            Map<String, Object> body = Map.of(
+                    "contents", List.of(Map.of("parts", List.of(Map.of("text", prompt))))
+            );
+            HttpHeaders headers = new HttpHeaders();
+            headers.setContentType(MediaType.APPLICATION_JSON);
+            String res = executeWithBackoff("Gemini", url, new HttpEntity<>(body, headers), true);
+            if (res != null) return res;
         }
 
         String openAiKey = System.getenv("OPENAI_API_KEY");
         if (openAiKey != null && !openAiKey.isBlank()) {
-            try {
-                RestTemplate rt = buildFastRestTemplate();
-                String url = "https://api.openai.com/v1/chat/completions";
-                Map<String, Object> body = Map.of(
-                        "model", "gpt-4o-mini",
-                        "temperature", 0.1,
-                        "messages", List.of(
-                                Map.of("role", "system", "content", "You are a senior principal security & software engineer. Be concise, concrete, and accurate."),
-                                Map.of("role", "user", "content", prompt)
-                        )
-                );
-                HttpHeaders headers = new HttpHeaders();
-                headers.setContentType(MediaType.APPLICATION_JSON);
-                headers.setBearerAuth(openAiKey);
-                ResponseEntity<String> resp = rt.postForEntity(url, new HttpEntity<>(body, headers), String.class);
-                JsonNode root = objectMapper.readTree(resp.getBody());
-                JsonNode textNode = root.path("choices").path(0).path("message").path("content");
-                if (!textNode.isMissingNode() && !textNode.asText().isBlank()) {
-                    return textNode.asText().trim();
-                }
-            } catch (Exception ignored) {}
+            String url = "https://api.openai.com/v1/chat/completions";
+            Map<String, Object> body = Map.of(
+                    "model", "gpt-4o-mini",
+                    "temperature", 0.1,
+                    "messages", List.of(
+                            Map.of("role", "system", "content", "You are a senior principal security & software engineer. Be concise, concrete, and accurate."),
+                            Map.of("role", "user", "content", prompt)
+                    )
+            );
+            HttpHeaders headers = new HttpHeaders();
+            headers.setContentType(MediaType.APPLICATION_JSON);
+            headers.setBearerAuth(openAiKey);
+            return executeWithBackoff("OpenAI", url, new HttpEntity<>(body, headers), false);
         }
         return null;
     }
 
+    private String executeWithBackoff(String provider, String url, HttpEntity<Map<String, Object>> entity, boolean isGemini) {
+        RestTemplate rt = buildFastRestTemplate();
+        int maxAttempts = 3;
+        long delayMs = 1000L;
+
+        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+            try {
+                ResponseEntity<String> resp = rt.postForEntity(url, entity, String.class);
+                if (resp.getBody() == null || resp.getBody().isBlank()) return null;
+                JsonNode root = objectMapper.readTree(resp.getBody());
+                JsonNode textNode = isGemini
+                        ? root.path("candidates").path(0).path("content").path("parts").path(0).path("text")
+                        : root.path("choices").path(0).path("message").path("content");
+                if (!textNode.isMissingNode() && !textNode.asText().isBlank()) {
+                    return textNode.asText().trim();
+                }
+                return null;
+            } catch (org.springframework.web.client.HttpStatusCodeException ex) {
+                int code = ex.getStatusCode().value();
+                if (attempt == maxAttempts || (code != 429 && code < 500)) {
+                    System.out.println("[LLM Resilience] " + provider + " returned HTTP " + code
+                            + " on attempt " + attempt + "/" + maxAttempts + "; falling back cleanly.");
+                    return null;
+                }
+                long waitMs = delayMs;
+                if (code == 429 && ex.getResponseHeaders() != null) {
+                    String retryAfter = ex.getResponseHeaders().getFirst("Retry-After");
+                    if (retryAfter != null) {
+                        try {
+                            waitMs = Math.min(10000L, Long.parseLong(retryAfter.trim()) * 1000L);
+                        } catch (NumberFormatException ignored) {}
+                    }
+                }
+                System.out.println("[LLM Resilience] " + provider + " HTTP " + code + " — retrying in "
+                        + waitMs + "ms (attempt " + attempt + "/" + maxAttempts + ")");
+                sleepQuietly(waitMs);
+                delayMs *= 2;
+            } catch (Exception ex) {
+                if (attempt == maxAttempts) {
+                    System.out.println("[LLM Resilience] " + provider + " unreachable after "
+                            + maxAttempts + " attempts (" + ex.getClass().getSimpleName() + "); falling back to static analysis.");
+                    return null;
+                }
+                System.out.println("[LLM Resilience] " + provider + " transient error ("
+                        + ex.getClass().getSimpleName() + ") — retrying in " + delayMs + "ms.");
+                sleepQuietly(delayMs);
+                delayMs *= 2;
+            }
+        }
+        return null;
+    }
+
+    private void sleepQuietly(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     private RestTemplate buildFastRestTemplate() {
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(4000);
-        factory.setReadTimeout(12000);
+        factory.setConnectTimeout(5000);
+        factory.setReadTimeout(25000);
         return new RestTemplate(factory);
     }
 }

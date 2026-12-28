@@ -100,6 +100,7 @@ public class ChangeReportService {
         private final double hoursSaved;
         private final String architecturePattern;
         private final String databasesAndInfra;
+        private final List<String> warnings;
         private final Map<String, List<FileChangeEntry>> changesByFolder;
         private final List<FileChangeEntry> changes;
 
@@ -112,6 +113,7 @@ public class ChangeReportService {
                                double scanHoursSaved, double hoursSaved,
                                String architecturePattern,
                                String databasesAndInfra,
+                               List<String> warnings,
                                Map<String, List<FileChangeEntry>> changesByFolder,
                                List<FileChangeEntry> changes) {
             this.jobId = jobId;
@@ -131,6 +133,7 @@ public class ChangeReportService {
             this.hoursSaved = hoursSaved;
             this.architecturePattern = architecturePattern;
             this.databasesAndInfra = databasesAndInfra;
+            this.warnings = warnings != null ? warnings : Collections.emptyList();
             this.changesByFolder = changesByFolder;
             this.changes = changes;
         }
@@ -144,25 +147,38 @@ public class ChangeReportService {
         public Map<String, Integer> getFileCountByLanguage() { return fileCountByLanguage; }
         public int getTotalFilesScanned() { return totalFilesScanned; }
         public int getTotalFilesFixed() { return totalFilesFixed; }
+        public int getFilesFixed() { return totalFilesFixed; }
         public int getTotalIssuesFound() { return totalIssuesFound; }
+        public int getIssuesFound() { return totalIssuesFound; }
         public int getTotalIssuesResolved() { return totalIssuesResolved; }
+        public int getIssuesFixed() { return totalIssuesResolved; }
         public int getTotalSkippedEntries() { return totalSkippedEntries; }
         public double getFixHoursSaved() { return fixHoursSaved; }
         public double getScanHoursSaved() { return scanHoursSaved; }
         public double getHoursSaved() { return hoursSaved; }
         public String getArchitecturePattern() { return architecturePattern; }
         public String getDatabasesAndInfra() { return databasesAndInfra; }
+        public List<String> getWarnings() { return warnings; }
         public Map<String, List<FileChangeEntry>> getChangesByFolder() { return changesByFolder; }
         public List<FileChangeEntry> getChanges() { return changes; }
     }
 
-    /**
-     * Programmatically diffs originalDir vs fixedDir with java-diff-utils and persists report.json.
-     */
     public JobChangeReport buildAndSaveReport(
             ZipWorkspaceService.JobWorkspace workspace,
             StackDetectorService.StackDetectionResult stack,
             Map<String, MultiStackAnalyzerService.FileAnalysisRecord> analysisRecords) throws IOException {
+        return buildAndSaveReport(workspace, stack, analysisRecords, Collections.emptyList());
+    }
+
+    /**
+     * Programmatically diffs originalDir vs fixedDir with java-diff-utils and persists report.json.
+     * Only marks a file FIXED when normalized diff is non-empty AND it passed Pass 2 validation.
+     */
+    public JobChangeReport buildAndSaveReport(
+            ZipWorkspaceService.JobWorkspace workspace,
+            StackDetectorService.StackDetectionResult stack,
+            Map<String, MultiStackAnalyzerService.FileAnalysisRecord> analysisRecords,
+            List<String> warnings) throws IOException {
 
         List<FileChangeEntry> flatChanges = new ArrayList<>();
         Map<String, List<FileChangeEntry>> groupedByFolder = new TreeMap<>();
@@ -202,7 +218,10 @@ public class ChangeReportService {
 
             Patch<String> patch = DiffUtils.diff(origLines, fixedLines);
             List<Integer> linesChanged = extractChangedLineNumbers(patch);
-            boolean actuallyChanged = !patch.getDeltas().isEmpty();
+            boolean normalizedDiffNonEmpty = !patch.getDeltas().isEmpty()
+                    && !origText.replace("\r\n", "\n").trim().equals(fixedText.replace("\r\n", "\n").trim());
+            boolean passedValidation = rec == null || rec.isValidated();
+            boolean actuallyChanged = normalizedDiffNonEmpty && passedValidation;
 
             String unifiedDiff = "";
             if (actuallyChanged) {
@@ -248,7 +267,7 @@ public class ChangeReportService {
                         .thenComparing(Map.Entry::getKey))
                 .forEach(e -> orderedFolders.put(e.getKey(), e.getValue()));
 
-        double scanHoursRaw = Math.min(5.0, stack.getTotalFilesScanned() * 0.02);
+        double scanHoursRaw = Math.min(3.0, stack.getTotalFilesScanned() * 0.01);
         double fixHoursSaved = Math.round(fixHoursRaw * 10.0) / 10.0;
         double scanHoursSaved = Math.round(scanHoursRaw * 10.0) / 10.0;
         double hoursSaved = Math.round((fixHoursRaw + scanHoursRaw) * 10.0) / 10.0;
@@ -271,6 +290,7 @@ public class ChangeReportService {
                 hoursSaved,
                 stack.getArchitecturePattern(),
                 stack.getDatabasesAndInfra(),
+                warnings,
                 orderedFolders,
                 flatChanges
         );
@@ -333,7 +353,7 @@ public class ChangeReportService {
                     report.getTotalIssuesResolved(), report.getTotalIssuesFound(),
                     report.getHoursSaved()));
             cursor.writeLine(regularFont, 8, String.format(
-                    "(Fix Savings: %.1f hrs [CRITICAL=2.0h, HIGH=1.5h, MEDIUM=0.75h, LOW=0.5h] + Scan/Triage Savings: %.1f hrs)",
+                    "(Fix Savings: %.1f hrs [CRITICAL=1.5h, HIGH=1.0h, MEDIUM=0.5h, LOW=0.25h] + Scan/Triage Savings: %.1f hrs)",
                     report.getFixHoursSaved(), report.getScanHoursSaved()));
             cursor.gap(10);
 
@@ -489,12 +509,12 @@ public class ChangeReportService {
     }
 
     private double severityHours(String severity) {
-        if (severity == null) return 0.75;
+        if (severity == null) return 0.5;
         return switch (severity.trim().toUpperCase(Locale.ROOT)) {
-            case "CRITICAL" -> 2.0;
-            case "HIGH" -> 1.5;
-            case "LOW" -> 0.5;
-            default -> 0.75;
+            case "CRITICAL" -> 1.5;
+            case "HIGH" -> 1.0;
+            case "LOW" -> 0.25;
+            default -> 0.5;
         };
     }
 

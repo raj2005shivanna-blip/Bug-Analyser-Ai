@@ -27,17 +27,20 @@ public class MultiStackAnalyzerService {
     private final DeepRepositoryAnalyzerService deepAnalyzer;
     private final OpenAIService openAIService;
     private final StackDetectorService stackDetector;
+    private final FixValidationService fixValidationService;
+    private final JobStatusService jobStatusService;
     private final SimpMessagingTemplate messagingTemplate;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
-    private static final int MAX_FILES_TO_ANALYZE = 150;
-    private static final long MAX_FILE_BYTES = 200_000L;
+    private static final int MAX_FILES_TO_ANALYZE = 300;
+    private static final long MAX_FILE_BYTES = 250_000L;
 
     public static final Set<String> SUPPORTED_CODE_EXTENSIONS = Set.of(
             ".java", ".kt", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx",
             ".py", ".go", ".rs", ".cs", ".php", ".dart",
             ".c", ".h", ".cpp", ".cc", ".hpp", ".rb", ".swift",
-            ".html", ".htm", ".sql", ".vue", ".svelte"
+            ".html", ".htm", ".css", ".scss", ".sql", ".vue", ".svelte",
+            ".json", ".yml", ".yaml"
     );
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -99,15 +102,17 @@ public class MultiStackAnalyzerService {
         private final boolean skipped;
         private final String skipReason;
         private final boolean fixedWritten;
+        private final boolean validated;
         private final List<IssueItem> issues;
 
         public FileAnalysisRecord(String relativePath, String language, boolean skipped, String skipReason,
-                                  boolean fixedWritten, List<IssueItem> issues) {
+                                  boolean fixedWritten, boolean validated, List<IssueItem> issues) {
             this.relativePath = relativePath;
             this.language = language;
             this.skipped = skipped;
             this.skipReason = skipReason;
             this.fixedWritten = fixedWritten;
+            this.validated = validated;
             this.issues = issues != null ? issues : Collections.emptyList();
         }
 
@@ -116,16 +121,21 @@ public class MultiStackAnalyzerService {
         public boolean isSkipped() { return skipped; }
         public String getSkipReason() { return skipReason; }
         public boolean isFixedWritten() { return fixedWritten; }
+        public boolean isValidated() { return validated; }
         public List<IssueItem> getIssues() { return issues; }
     }
 
     public MultiStackAnalyzerService(DeepRepositoryAnalyzerService deepAnalyzer,
                                      OpenAIService openAIService,
                                      StackDetectorService stackDetector,
+                                     FixValidationService fixValidationService,
+                                     JobStatusService jobStatusService,
                                      SimpMessagingTemplate messagingTemplate) {
         this.deepAnalyzer = deepAnalyzer;
         this.openAIService = openAIService;
         this.stackDetector = stackDetector;
+        this.fixValidationService = fixValidationService;
+        this.jobStatusService = jobStatusService;
         this.messagingTemplate = messagingTemplate;
     }
 
@@ -137,15 +147,25 @@ public class MultiStackAnalyzerService {
     }
 
     /**
-     * Runs multi-stack analysis across all files in workspace.getRelativeFilePaths().
-     * Reads from originalDir, writes valid fixes ONLY to fixedDir.
+     * Strict two-pass deep analysis pipeline across all files in the workspace.
+     * Pass 1: Deep Static & Structural Scan (ANALYZING_FILES).
+     * Pass 2: Verified Fix Generation with Mandatory Validation Gate + Retry + Safe Revert
+     *         (GENERATING_FIXES -> VERIFYING_FIXES).
+     * Reads from originalDir, writes ONLY validated fixes to fixedDir.
      */
     public Map<String, FileAnalysisRecord> analyzeAndFixWorkspace(ZipWorkspaceService.JobWorkspace workspace,
                                                                     StackDetectorService.StackDetectionResult stack) {
         Map<String, FileAnalysisRecord> records = new LinkedHashMap<>();
+        String jobId = workspace.getJobId();
         boolean llmAvailable = hasConfiguredLlmKey();
 
-        // Pre-run existing JavaParser static analysis across the entire original workspace
+        List<String> allPaths = workspace.getRelativeFilePaths();
+        int totalPaths = allPaths.size();
+
+        // === PASS 1: Deep Static & Structural Scan ===
+        jobStatusService.update(jobId, JobStatusService.JobStage.ANALYZING_FILES, 25,
+                "", 0, totalPaths, "Pass 1: Running deep static & structural AST scan across " + totalPaths + " files...");
+
         TechStackDetectorService.TechStackReport tempReport = new TechStackDetectorService.TechStackReport(
                 String.join(", ", stack.getFileCountByLanguage().keySet()),
                 stack.getCombinedStackLabel(),
@@ -170,39 +190,69 @@ public class MultiStackAnalyzerService {
             staticFindingsByPath.computeIfAbsent(f.getFilePath(), k -> new ArrayList<>()).add(f);
         }
 
-        int analyzedCount = 0;
-        for (String relPath : workspace.getRelativeFilePaths()) {
+        // Collect candidate source files (per-file fault isolation)
+        List<String> scannable = new ArrayList<>();
+        int scannedSoFar = 0;
+        for (String relPath : allPaths) {
             String lang = stackDetector.detectLanguageForFile(relPath);
             String ext = getExtension(relPath.toLowerCase(Locale.ROOT));
-
             if (!SUPPORTED_CODE_EXTENSIONS.contains(ext) || isMinified(relPath)) {
-                records.put(relPath, new FileAnalysisRecord(relPath, lang, true, "Non-source/unsupported file type", false, Collections.emptyList()));
+                records.put(relPath, new FileAnalysisRecord(relPath, lang, true, "Non-source/unsupported file type", false, false, Collections.emptyList()));
                 continue;
             }
-            if (analyzedCount >= MAX_FILES_TO_ANALYZE) {
-                records.put(relPath, new FileAnalysisRecord(relPath, lang, true, "Analysis file cap reached", false, Collections.emptyList()));
+            if (scannable.size() >= MAX_FILES_TO_ANALYZE) {
+                String msg = "Skipped " + relPath + ": analysis file cap (" + MAX_FILES_TO_ANALYZE + ") reached.";
+                jobStatusService.addWarning(jobId, msg);
+                records.put(relPath, new FileAnalysisRecord(relPath, lang, true, msg, false, false, Collections.emptyList()));
                 continue;
             }
+            Path origFile = workspace.getOriginalDir().resolve(relPath).normalize();
+            if (!origFile.startsWith(workspace.getOriginalDir())) {
+                String msg = "Skipped unsafe path: " + relPath;
+                jobStatusService.addWarning(jobId, msg);
+                records.put(relPath, new FileAnalysisRecord(relPath, lang, true, msg, false, false, Collections.emptyList()));
+                continue;
+            }
+            try {
+                long size = Files.size(origFile);
+                if (size > MAX_FILE_BYTES) {
+                    String msg = "Skipped " + relPath + ": file exceeds 250KB limit (" + size + " bytes).";
+                    jobStatusService.addWarning(jobId, msg);
+                    records.put(relPath, new FileAnalysisRecord(relPath, lang, true, msg, false, false, Collections.emptyList()));
+                    continue;
+                }
+                scannable.add(relPath);
+            } catch (Exception e) {
+                String msg = "Skipped " + relPath + ": " + e.getMessage();
+                jobStatusService.addWarning(jobId, msg);
+                records.put(relPath, new FileAnalysisRecord(relPath, lang, true, msg, false, false, Collections.emptyList()));
+            }
+        }
+
+        // === PASS 2: Verified Fix Generation & Mandatory Validation Gate ===
+        int processed = 0;
+        int totalScannable = Math.max(1, scannable.size());
+        for (String relPath : scannable) {
+            processed++;
+            String lang = stackDetector.detectLanguageForFile(relPath);
+            String ext = getExtension(relPath.toLowerCase(Locale.ROOT));
+            int pct = 35 + (int) Math.round((processed * 50.0) / totalScannable);
+
+            jobStatusService.update(jobId, JobStatusService.JobStage.GENERATING_FIXES, pct,
+                    relPath, processed, scannable.size(),
+                    "Analyzing & generating verified fix (" + processed + "/" + scannable.size() + "): " + relPath);
 
             Path origFile = workspace.getOriginalDir().resolve(relPath).normalize();
             Path fixedFile = workspace.getFixedDir().resolve(relPath).normalize();
-            if (!origFile.startsWith(workspace.getOriginalDir()) || !fixedFile.startsWith(workspace.getFixedDir())) {
-                records.put(relPath, new FileAnalysisRecord(relPath, lang, true, "Unsafe path skipped", false, Collections.emptyList()));
-                continue;
-            }
 
+            // Per-file fault isolation: one malformed file NEVER aborts the entire job!
             try {
-                if (Files.size(origFile) > MAX_FILE_BYTES) {
-                    records.put(relPath, new FileAnalysisRecord(relPath, lang, true, "File exceeds 200KB analysis limit", false, Collections.emptyList()));
-                    continue;
-                }
                 String sourceCode = Files.readString(origFile, StandardCharsets.UTF_8);
                 if (sourceCode.isBlank()) {
-                    records.put(relPath, new FileAnalysisRecord(relPath, lang, true, "Empty file", false, Collections.emptyList()));
+                    records.put(relPath, new FileAnalysisRecord(relPath, lang, true, "Empty file", false, false, Collections.emptyList()));
                     continue;
                 }
 
-                analyzedCount++;
                 List<DeepRepositoryAnalyzerService.CodeFinding> preFindings =
                         staticFindingsByPath.getOrDefault(relPath, Collections.emptyList());
 
@@ -213,48 +263,70 @@ public class MultiStackAnalyzerService {
                     usedAi = (response != null);
                 }
 
-                // Deterministic full-file safe fallback (works 100% accurately even with zero API keys!)
                 if (response == null) {
                     response = runDeterministicFullFileFix(relPath, ext, sourceCode, preFindings);
                 }
 
-                // If static/AI detected issues but fixedCode is empty/unchanged, trigger a targeted AI fix call when LLM key is available
-                if (response.isHasIssues() && !isValidReplacement(ext, sourceCode, response.getFixedCode())) {
+                // Targeted retry if issues detected but candidate fix is empty/unchanged
+                if (response.isHasIssues() && (response.getFixedCode() == null || response.getFixedCode().isBlank() || response.getFixedCode().equals(sourceCode))) {
                     if (llmAvailable) {
-                        log("[Auto-Fix] Retrying targeted AI patch for " + relPath + " (" + response.getIssues().size() + " issue(s))...");
-                        StrictAiFixResponse targeted = invokeTargetedAiFix(stack.getCombinedStackLabel(), relPath, lang, sourceCode, response.getIssues());
-                        if (targeted != null && isValidReplacement(ext, sourceCode, targeted.getFixedCode())) {
+                        log("[Pass 2 Retry] Requesting targeted AI patch for " + relPath + " (" + response.getIssues().size() + " issue(s))...");
+                        StrictAiFixResponse targeted = invokeTargetedAiFix(stack.getCombinedStackLabel(), relPath, lang, sourceCode, response.getIssues(), null);
+                        if (targeted != null && targeted.getFixedCode() != null && !targeted.getFixedCode().isBlank()) {
                             response.setFixedCode(targeted.getFixedCode());
                             usedAi = true;
-                        } else if (targeted == null) {
-                            log("[Auto-Fix Skip] " + relPath + ": Targeted AI call returned invalid JSON or failed.");
-                        } else {
-                            log("[Auto-Fix Skip] " + relPath + ": Targeted AI returned unchanged or invalid code.");
                         }
                     } else if (!usedAi) {
-                        log("[Auto-Fix Info] " + relPath + ": " + response.getIssues().size()
-                                + " issue(s) need manual/LLM review (no deterministic safe patch & no GEMINI_API_KEY/OPENAI_API_KEY configured).");
+                        log("[Pass 2 Info] " + relPath + ": " + response.getIssues().size()
+                                + " issue(s) flagged for manual/LLM review (no deterministic safe patch & no LLM key configured).");
                     }
                 }
 
+                // Mandatory Pass 2 Validation Gate!
                 boolean wroteFix = false;
-                if (response.isHasIssues()) {
-                    if (isValidReplacement(ext, sourceCode, response.getFixedCode())) {
+                boolean validated = false;
+                String candidate = response.getFixedCode();
+
+                if (response.isHasIssues() && candidate != null && !candidate.isBlank() && !candidate.equals(sourceCode)) {
+                    jobStatusService.update(jobId, JobStatusService.JobStage.VERIFYING_FIXES, pct,
+                            relPath, processed, scannable.size(),
+                            "Verifying patch syntax & AST invariants for " + relPath + "...");
+
+                    FixValidationService.ValidationResult vr = fixValidationService.validate(ext, sourceCode, candidate);
+
+                    // Retry ONCE with parser error feedback if validation fails and LLM is available
+                    if (!vr.valid() && llmAvailable) {
+                        log("[Validation Retry] " + relPath + " failed " + vr.validator() + ": " + vr.errorMessage() + ". Retrying once with error feedback...");
+                        StrictAiFixResponse retried = invokeTargetedAiFix(stack.getCombinedStackLabel(), relPath, lang, sourceCode, response.getIssues(), vr.errorMessage());
+                        if (retried != null && retried.getFixedCode() != null && !retried.getFixedCode().isBlank()) {
+                            candidate = retried.getFixedCode();
+                            vr = fixValidationService.validate(ext, sourceCode, candidate);
+                        }
+                    }
+
+                    if (vr.valid() && !candidate.equals(sourceCode)) {
                         if (fixedFile.getParent() != null) Files.createDirectories(fixedFile.getParent());
-                        Files.writeString(fixedFile, response.getFixedCode(), StandardCharsets.UTF_8);
+                        Files.writeString(fixedFile, candidate, StandardCharsets.UTF_8);
                         wroteFix = true;
-                        log("[Auto-Fix] Fixed " + relPath + " (" + response.getIssues().size() + " issue(s))"
+                        validated = true;
+                        log("[Auto-Fix Verified] " + relPath + " passed " + vr.validator()
+                                + " (" + response.getIssues().size() + " issue(s))"
                                 + (usedAi ? " [AI-Verified]" : " [Deterministic Safe Patch]"));
-                    } else if (ext.equals(".java") && response.getFixedCode() != null && !response.getFixedCode().isBlank()) {
-                        log("[Auto-Fix Skip] " + relPath + ": Candidate Java patch rejected (syntax or truncation guard).");
+                    } else {
+                        // Revert cleanly to original so output archive is NEVER corrupted!
+                        Files.writeString(fixedFile, sourceCode, StandardCharsets.UTF_8);
+                        String warnMsg = "Reverted " + relPath + ": candidate fix failed " + vr.validator() + " (" + vr.errorMessage() + ").";
+                        jobStatusService.addWarning(jobId, warnMsg);
                     }
                 }
 
                 records.put(relPath, new FileAnalysisRecord(
-                        relPath, lang, false, null, wroteFix, response.getIssues()
+                        relPath, lang, false, null, wroteFix, validated, response.getIssues()
                 ));
             } catch (Exception e) {
-                records.put(relPath, new FileAnalysisRecord(relPath, lang, true, "Read/analysis error: " + e.getMessage(), false, Collections.emptyList()));
+                String warnMsg = "Fault-isolated error in " + relPath + ": " + e.getMessage() + " (kept original intact).";
+                jobStatusService.addWarning(jobId, warnMsg);
+                records.put(relPath, new FileAnalysisRecord(relPath, lang, true, warnMsg, false, false, Collections.emptyList()));
             }
         }
         return records;
@@ -300,11 +372,16 @@ public class MultiStackAnalyzerService {
     }
 
     private StrictAiFixResponse invokeTargetedAiFix(String stackLabel, String relPath, String language,
-                                                    String sourceCode, List<IssueItem> knownIssues) {
+                                                    String sourceCode, List<IssueItem> knownIssues,
+                                                    String previousValidationError) {
         StringBuilder prompt = new StringBuilder();
         prompt.append("Fix the EXACT issues listed below in this file. Return ONLY valid JSON (no markdown fences):\n");
         prompt.append("{\"hasIssues\":true,\"issues\":[],\"fixedCode\":\"COMPLETE corrected file content\"}\n\n");
         prompt.append("Stack: ").append(stackLabel).append(" | Language: ").append(language).append(" | File: ").append(relPath).append("\n");
+        if (previousValidationError != null && !previousValidationError.isBlank()) {
+            prompt.append("PREVIOUS ATTEMPT FAILED SYNTAX VALIDATION: ").append(previousValidationError)
+                  .append("\nFix that syntax error and ensure the full file parses cleanly.\n\n");
+        }
         prompt.append("Issues to fix:\n");
         for (IssueItem item : knownIssues) {
             prompt.append("- [").append(item.getSeverity()).append("] Line ").append(item.getLineStart())

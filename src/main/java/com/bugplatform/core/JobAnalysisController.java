@@ -1,97 +1,96 @@
 package com.bugplatform.core;
 
+import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
-import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.*;
 
 /**
- * REST API for the Upgraded Multi-Stack ZIP Analysis Job Pipeline:
- * - POST /api/jobs/analyze-zip
- * - GET  /api/jobs/{jobId}/report
- * - GET  /api/jobs/{jobId}/download
- * - GET  /api/jobs/{jobId}/report/download
- * - GET  /api/jobs/{jobId}/report/pdf
+ * REST API for the Asynchronous Multi-Stack Deep Analysis Pipeline:
+ * - POST /api/jobs/analyze-zip  (async -> returns 202 Accepted + jobId immediately)
+ * - POST /api/analyze           (alias for /api/jobs/analyze-zip)
+ * - GET  /api/jobs/{jobId}/status          (polling fallback alongside WebSockets)
+ * - GET  /api/jobs/{jobId}/report          (verified folder-by-folder JSON report)
+ * - GET  /api/jobs/{jobId}/download        (downloadable fixed ZIP)
+ * - GET  /api/jobs/{jobId}/report/download (JSON export)
+ * - GET  /api/jobs/{jobId}/report/pdf      (PDF export)
  */
 @RestController
-@RequestMapping("/api/jobs")
 public class JobAnalysisController {
 
     private final ZipWorkspaceService workspaceService;
-    private final StackDetectorService stackDetectorService;
-    private final MultiStackAnalyzerService multiStackAnalyzerService;
     private final ChangeReportService changeReportService;
-    private final BugRepository bugRepository;
-    private final SimpMessagingTemplate messagingTemplate;
+    private final JobStatusService jobStatusService;
+    private final AsyncJobExecutionService asyncJobExecutionService;
 
     public JobAnalysisController(ZipWorkspaceService workspaceService,
-                                 StackDetectorService stackDetectorService,
-                                 MultiStackAnalyzerService multiStackAnalyzerService,
                                  ChangeReportService changeReportService,
-                                 BugRepository bugRepository,
-                                 SimpMessagingTemplate messagingTemplate) {
+                                 JobStatusService jobStatusService,
+                                 AsyncJobExecutionService asyncJobExecutionService) {
         this.workspaceService = workspaceService;
-        this.stackDetectorService = stackDetectorService;
-        this.multiStackAnalyzerService = multiStackAnalyzerService;
         this.changeReportService = changeReportService;
-        this.bugRepository = bugRepository;
-        this.messagingTemplate = messagingTemplate;
+        this.jobStatusService = jobStatusService;
+        this.asyncJobExecutionService = asyncJobExecutionService;
     }
 
-    private void log(String msg) {
-        System.out.println(msg);
+    @PostMapping({"/api/jobs/analyze-zip", "/api/analyze"})
+    public ResponseEntity<?> submitAsyncZipAnalysis(@RequestParam("file") MultipartFile file) {
         try {
-            messagingTemplate.convertAndSend("/topic/logs", msg);
-        } catch (Exception ignored) {}
-    }
+            if (file == null || file.isEmpty()) {
+                return ResponseEntity.badRequest().body(Map.of("error", "Uploaded ZIP file is empty."));
+            }
+            String originalName = file.getOriginalFilename() != null ? file.getOriginalFilename() : "project.zip";
+            if (!originalName.toLowerCase(Locale.ROOT).endsWith(".zip")) {
+                return ResponseEntity.badRequest().body(Map.of("error", "Please upload a valid .zip file."));
+            }
 
-    @PostMapping("/analyze-zip")
-    public ResponseEntity<?> analyzeZipJob(@RequestParam("file") MultipartFile file) {
-        try {
-            log("[Job Pipeline] Step 1/4: Extracting ZIP into isolated workspace with Zip-Slip protection...");
-            ZipWorkspaceService.JobWorkspace workspace = workspaceService.createWorkspace(file);
-            log("[Job Pipeline] Job " + workspace.getJobId() + ": Extracted "
-                    + workspace.getRelativeFilePaths().size() + " source file(s), skipped "
-                    + workspace.getSkippedEntries().size() + " binary/non-source file(s).");
+            // Persist upload to temp staging BEFORE returning HTTP 202 (Spring deletes MultipartFile after request ends!)
+            String jobId = UUID.randomUUID().toString();
+            Path uploadsDir = ZipWorkspaceService.BASE_WORKSPACE_ROOT.resolve("_uploads");
+            Files.createDirectories(uploadsDir);
+            Path stagedZip = uploadsDir.resolve(jobId + ".zip");
+            try (var in = file.getInputStream()) {
+                Files.copy(in, stagedZip, StandardCopyOption.REPLACE_EXISTING);
+            }
 
-            log("[Job Pipeline] Step 2/4: Detecting all tech stacks, frameworks & languages...");
-            StackDetectorService.StackDetectionResult stack = stackDetectorService.detectStack(workspace.getOriginalDir());
-            log("[Job Pipeline] Detected Stack: " + stack.getCombinedStackLabel()
-                    + " | Primary Language: " + stack.getPrimaryLanguage()
-                    + " | Files Scanned: " + stack.getTotalFilesScanned());
+            jobStatusService.createQueuedJob(jobId, originalName);
+            asyncJobExecutionService.runDeepAnalysisJob(jobId, stagedZip, originalName);
 
-            log("[Job Pipeline] Step 3/4: Running Multi-Stack AST + AI Auto-Fix Pipeline...");
-            Map<String, MultiStackAnalyzerService.FileAnalysisRecord> records =
-                    multiStackAnalyzerService.analyzeAndFixWorkspace(workspace, stack);
-
-            log("[Job Pipeline] Step 4/4: Running programmatic diff (java-diff-utils) original/ vs fixed/...");
-            ChangeReportService.JobChangeReport report =
-                    changeReportService.buildAndSaveReport(workspace, stack, records);
-
-            // Sync summary findings into BugRepository so existing analytics/charts continue working seamlessly
-            syncToBugRepository(report);
-
-            log("[Success] Job " + report.getJobId() + " complete! Fixed "
-                    + report.getTotalFilesFixed() + "/" + report.getTotalFilesScanned()
-                    + " files | Issues Resolved: " + report.getTotalIssuesResolved() + "/" + report.getTotalIssuesFound()
-                    + " | Hours Saved: " + String.format(Locale.US, "%.1f", report.getHoursSaved()) + " hrs");
-            return ResponseEntity.ok(report);
-        } catch (SecurityException se) {
-            log("[ERROR] Security violation: " + se.getMessage());
-            return ResponseEntity.badRequest().body(Map.of("error", se.getMessage()));
-        } catch (IllegalArgumentException iae) {
-            return ResponseEntity.badRequest().body(Map.of("error", iae.getMessage()));
+            Map<String, Object> ack = new LinkedHashMap<>();
+            ack.put("jobId", jobId);
+            ack.put("stage", JobStatusService.JobStage.QUEUED.name());
+            ack.put("statusUrl", "/api/jobs/" + jobId + "/status");
+            ack.put("reportUrl", "/api/jobs/" + jobId + "/report");
+            ack.put("downloadUrl", "/api/jobs/" + jobId + "/download");
+            ack.put("wsTopic", "/topic/jobs/" + jobId + "/progress");
+            return ResponseEntity.status(HttpStatus.ACCEPTED).body(ack);
         } catch (Exception e) {
-            log("[ERROR] Job pipeline failed: " + e.getMessage());
             return ResponseEntity.internalServerError().body(Map.of("error", e.getMessage()));
         }
     }
 
-    @GetMapping("/{jobId}/report")
+    @GetMapping("/api/jobs/{jobId}/status")
+    public ResponseEntity<?> getJobStatus(@PathVariable String jobId) {
+        try {
+            workspaceService.validateJobId(jobId);
+            JobStatusService.JobStatusSnapshot snapshot = jobStatusService.getStatus(jobId);
+            if (snapshot == null) {
+                return ResponseEntity.notFound().build();
+            }
+            return ResponseEntity.ok(snapshot);
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
+        }
+    }
+
+    @GetMapping("/api/jobs/{jobId}/report")
     public ResponseEntity<?> getJobReport(@PathVariable String jobId) {
         try {
             ChangeReportService.JobChangeReport report = changeReportService.getReport(jobId);
@@ -104,7 +103,7 @@ public class JobAnalysisController {
         }
     }
 
-    @GetMapping("/{jobId}/download")
+    @GetMapping("/api/jobs/{jobId}/download")
     public ResponseEntity<?> downloadFixedZip(@PathVariable String jobId) {
         try {
             byte[] zipBytes = workspaceService.zipFixedWorkspace(jobId);
@@ -121,7 +120,7 @@ public class JobAnalysisController {
         }
     }
 
-    @GetMapping("/{jobId}/report/download")
+    @GetMapping("/api/jobs/{jobId}/report/download")
     public ResponseEntity<?> downloadJsonReport(@PathVariable String jobId) {
         try {
             byte[] jsonBytes = changeReportService.getReportJsonBytes(jobId);
@@ -137,7 +136,7 @@ public class JobAnalysisController {
         }
     }
 
-    @GetMapping("/{jobId}/report/pdf")
+    @GetMapping("/api/jobs/{jobId}/report/pdf")
     public ResponseEntity<?> downloadPdfReport(@PathVariable String jobId) {
         try {
             byte[] pdfBytes = changeReportService.generatePdfReport(jobId);
@@ -150,43 +149,6 @@ public class JobAnalysisController {
             return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
         } catch (Exception e) {
             return ResponseEntity.internalServerError().body(Map.of("error", e.getMessage()));
-        }
-    }
-
-    private void syncToBugRepository(ChangeReportService.JobChangeReport report) {
-        bugRepository.deleteAll();
-        int count = 0;
-        for (ChangeReportService.FileChangeEntry entry : report.getChanges()) {
-            if ("SKIPPED".equals(entry.getStatus()) || entry.getIssues().isEmpty()) continue;
-            for (MultiStackAnalyzerService.IssueItem iss : entry.getIssues()) {
-                if (count >= 15) break;
-                BugReport br = new BugReport(
-                        iss.getBugType() + " in " + entry.getFileName(),
-                        iss.getDescription(),
-                        iss.getSeverity()
-                );
-                br.setFileLocation(entry.getFullRelativePath());
-                br.setLineNumber(String.valueOf(iss.getLineStart()));
-                br.setRootCause(iss.getBugType());
-                br.setDomainReasoning(iss.getFixExplanation());
-                br.setTechnicalDomain("Security");
-                br.setSecondaryDomain(entry.getLanguage());
-                br.setComponentName(entry.getFolderPath());
-                br.setStatus("FIXED".equals(entry.getStatus()) ? "RESOLVED (AUTO-PATCHED)" : "OPEN (NEEDS REVIEW)");
-                if ("FIXED".equals(entry.getStatus())) {
-                    br.setResolvedAt(java.time.LocalDateTime.now().toString());
-                }
-                br.setOriginalCode(entry.getUnifiedDiff().isBlank() ? entry.getFileName() : entry.getUnifiedDiff());
-                br.setPatchedCode(iss.getFixExplanation() != null ? iss.getFixExplanation() : "Verified");
-                br.setProjectLanguages(String.join(", ", report.getFileCountByLanguage().keySet()));
-                br.setProjectFrontendStack(report.getCombinedStackLabel());
-                br.setProjectBackendStack(report.getCombinedStackLabel());
-                br.setProjectDatabases(report.getDatabasesAndInfra());
-                br.setProjectArchitecture(report.getArchitecturePattern());
-                br.setFilesScannedCount(report.getTotalFilesScanned());
-                bugRepository.save(br);
-                count++;
-            }
         }
     }
 }
