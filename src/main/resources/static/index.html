@@ -745,6 +745,91 @@
             border-left-color: #ef4444;
             background: rgba(239, 68, 68, 0.08);
         }
+
+        /* Typewriter Auto-Login & Futuristic Transitions */
+        .email-input.typewriter-active {
+            border-color: #22d3ee !important;
+            box-shadow: 0 0 0 2px rgba(34, 211, 238, 0.25), 0 0 20px rgba(34, 211, 238, 0.4) !important;
+            background: rgba(6, 182, 212, 0.08) !important;
+            caret-color: #22d3ee;
+            transition: all 0.25s ease;
+        }
+        .email-input-wrapper.typewriter-glow svg {
+            color: #22d3ee !important;
+            filter: drop-shadow(0 0 6px rgba(34, 211, 238, 0.7));
+            transition: all 0.25s ease;
+        }
+        @keyframes neonPulse {
+            0%, 100% { box-shadow: 0 0 12px rgba(34, 211, 238, 0.45), 0 0 28px rgba(99, 102, 241, 0.35); }
+            50% { box-shadow: 0 0 22px rgba(34, 211, 238, 0.8), 0 0 42px rgba(99, 102, 241, 0.55); }
+        }
+        .continue-btn.authenticating {
+            background: linear-gradient(135deg, #06b6d4, #6366f1) !important;
+            color: #fff !important;
+            animation: neonPulse 1.1s ease-in-out infinite;
+        }
+        .continue-btn.granted {
+            background: linear-gradient(135deg, #10b981, #059669) !important;
+            color: #fff !important;
+            box-shadow: 0 0 25px rgba(16, 185, 129, 0.75), 0 0 50px rgba(16, 185, 129, 0.35) !important;
+            transform: scale(1.02);
+            transition: all 0.3s ease;
+        }
+        .demo-autologin-btn {
+            width: 100%;
+            margin-top: 10px;
+            padding: 10px 14px;
+            border-radius: 12px;
+            background: rgba(34, 211, 238, 0.08);
+            border: 1px solid rgba(34, 211, 238, 0.4);
+            color: #67e8f9;
+            font-size: 0.85rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.25s ease;
+        }
+        .demo-autologin-btn:hover {
+            background: rgba(34, 211, 238, 0.18);
+            box-shadow: 0 0 18px rgba(34, 211, 238, 0.35);
+            transform: translateY(-1px);
+        }
+        #loginView {
+            transition: opacity 0.55s ease, transform 0.55s cubic-bezier(0.22, 1, 0.36, 1), filter 0.55s ease;
+        }
+        #loginView .login-card {
+            transition: opacity 0.55s ease, transform 0.55s cubic-bezier(0.22, 1, 0.36, 1), filter 0.55s ease;
+        }
+        #loginView.login-exit {
+            opacity: 0;
+            filter: blur(8px);
+            pointer-events: none;
+        }
+        #loginView.login-exit .login-card {
+            transform: scale(0.92) translateY(-28px);
+            opacity: 0;
+        }
+        @keyframes dashboardRise {
+            from { opacity: 0; transform: translateY(18px) scale(0.99); }
+            to { opacity: 1; transform: translateY(0) scale(1); }
+        }
+        #dashboardView.dashboard-enter {
+            animation: dashboardRise 0.55s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+        }
+        .login-status-hint {
+            margin-top: 8px;
+            font-size: 0.76rem;
+            color: #67e8f9;
+            font-family: monospace;
+            min-height: 16px;
+            text-align: center;
+        }
+        .login-error-msg {
+            margin-top: 8px;
+            font-size: 0.78rem;
+            color: #f87171;
+            min-height: 16px;
+            text-align: center;
+        }
     </style>
 </head>
 <body>
@@ -784,20 +869,25 @@
                 <div class="divider-line"></div>
 
                 <div class="auth-label">Or continue with email address</div>
-                <div class="email-input-wrapper">
+                <div class="email-input-wrapper" id="emailWrapper">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path><polyline points="22,6 12,13 2,6"></polyline></svg>
-                    <input type="email" id="email" class="email-input" placeholder="Your email">
+                    <input type="email" id="email" class="email-input" placeholder="Your Gmail address" autocomplete="username">
                 </div>
                 
-                <div class="email-input-wrapper">
+                <div class="email-input-wrapper" id="passwordWrapper">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
-                    <input type="password" id="password" class="email-input" placeholder="Your password">
+                    <input type="password" id="password" class="email-input" placeholder="Your password" autocomplete="current-password">
                 </div>
                 
                 <button class="continue-btn" id="loginBtn" onclick="triggerHandshake(event, false)">
-                    <span id="btnText">Continue</span>
+                    <span id="btnText">Sign In</span>
                     <span class="spinner" id="btnSpinner"></span>
                 </button>
+                <button type="button" class="demo-autologin-btn" id="demoAutoLoginBtn" onclick="startDemoAutoLogin(true)">
+                    ⚡ Demo Auto-Login
+                </button>
+                <div class="login-status-hint" id="loginStatusHint"></div>
+                <div class="login-error-msg" id="loginErrorMsg"></div>
 
                 <div class="auth-footer">
                     This site is protected by reCAPTCHA and the<br>Google Privacy Policy.
@@ -821,7 +911,11 @@
     <!-- SECTION 2: WORKING SCREEN (DASHBOARD) -->
     <div id="dashboardView">
         <div class="container">
-            <header>
+            <header style="position: relative;">
+                <div style="position: absolute; top: 0; right: 0; display: flex; align-items: center; gap: 10px;">
+                    <span id="activeUserPill" style="font-size:0.78rem; color:#67e8f9; background:rgba(6,182,212,0.12); border:1px solid rgba(34,211,238,0.35); padding:5px 12px; border-radius:999px; font-family:monospace;"></span>
+                    <button type="button" id="logoutBtn" onclick="handleLogout()" style="background:rgba(239,68,68,0.14); border:1px solid rgba(239,68,68,0.45); color:#fca5a5; padding:6px 14px; border-radius:999px; font-size:0.8rem; font-weight:600; cursor:pointer;">Logout</button>
+                </div>
                 <h1>Bug Lens-Ai <span style="font-size: 0.5em; vertical-align: super; color: #0ea5e9;">Cyberpunk Edition</span></h1>
                 <p>Ultimate Autonomous Code Intelligence & Security Triage</p>
             </header>
@@ -1228,66 +1322,318 @@
 
     <script>
         let currentBugs = [];
+        const DEMO_EMAIL = 'raj.dev@gmail.com';
+        const DEMO_PASSWORD = 'BugLens@2026';
+        const TYPE_SPEED_MS = 55;
+        let authTimers = [];
+        let splineLogoInterval = null;
+        let typewriterCancelled = false;
+        let loginInFlight = false;
+        let autoLoginStarted = false;
 
-        // Navigate from Login to Dashboard using the Animated Handshake
-        function triggerHandshake(event, isSocial = false) {
-            if (event) event.preventDefault();
+        function registerTimer(id) {
+            authTimers.push(id);
+            return id;
+        }
 
-            if (!isSocial) {
-                const email = document.getElementById('email').value;
-                const password = document.getElementById('password').value;
-                if (!email || !password) {
-                    alert("Please enter both email and password to continue.");
+        function clearAllAuthTimers() {
+            while (authTimers.length > 0) {
+                const t = authTimers.pop();
+                clearTimeout(t);
+                clearInterval(t);
+            }
+            if (splineLogoInterval) {
+                clearInterval(splineLogoInterval);
+                splineLogoInterval = null;
+            }
+        }
+
+        function setTypingGlow(inputEl, wrapperEl, active) {
+            if (inputEl) inputEl.classList.toggle('typewriter-active', active);
+            if (wrapperEl) wrapperEl.classList.toggle('typewriter-glow', active);
+        }
+
+        function cancelTypewriter(showHint = true) {
+            if (typewriterCancelled) return;
+            typewriterCancelled = true;
+            clearAllAuthTimers();
+            setTypingGlow(document.getElementById('email'), document.getElementById('emailWrapper'), false);
+            setTypingGlow(document.getElementById('password'), document.getElementById('passwordWrapper'), false);
+            const hint = document.getElementById('loginStatusHint');
+            if (hint && showHint && !loginInFlight) {
+                hint.innerText = 'Manual input mode active.';
+            }
+        }
+
+        function typeIntoInput(inputEl, wrapperEl, text, onDone) {
+            inputEl.value = '';
+            inputEl.focus();
+            setTypingGlow(inputEl, wrapperEl, true);
+            let idx = 0;
+
+            const tick = () => {
+                if (typewriterCancelled || loginInFlight) {
+                    setTypingGlow(inputEl, wrapperEl, false);
                     return;
                 }
+                inputEl.value += text.charAt(idx);
+                idx++;
+                if (idx < text.length) {
+                    registerTimer(setTimeout(tick, TYPE_SPEED_MS));
+                } else {
+                    setTypingGlow(inputEl, wrapperEl, false);
+                    if (onDone) onDone();
+                }
+            };
+            registerTimer(setTimeout(tick, TYPE_SPEED_MS));
+        }
+
+        function startDemoAutoLogin(userClicked = false) {
+            if (loginInFlight) return;
+            const loginView = document.getElementById('loginView');
+            if (!loginView || loginView.style.display === 'none') return;
+            if (!userClicked && autoLoginStarted) return;
+
+            autoLoginStarted = true;
+            typewriterCancelled = false;
+            clearAllAuthTimers();
+
+            const emailEl = document.getElementById('email');
+            const passEl = document.getElementById('password');
+            const emailWrap = document.getElementById('emailWrapper');
+            const passWrap = document.getElementById('passwordWrapper');
+            const hint = document.getElementById('loginStatusHint');
+            const errEl = document.getElementById('loginErrorMsg');
+            if (errEl) errEl.innerText = '';
+            if (hint) hint.innerText = '⚡ Demo auto-typing credentials... (click any field to type manually)';
+
+            const initialDelay = userClicked ? 60 : 400;
+            registerTimer(setTimeout(() => {
+                if (typewriterCancelled || loginInFlight) return;
+                typeIntoInput(emailEl, emailWrap, DEMO_EMAIL, () => {
+                    registerTimer(setTimeout(() => {
+                        if (typewriterCancelled || loginInFlight) return;
+                        typeIntoInput(passEl, passWrap, DEMO_PASSWORD, () => {
+                            if (hint) hint.innerText = 'Launching secure sign-in...';
+                            registerTimer(setTimeout(() => {
+                                if (!typewriterCancelled && !loginInFlight) {
+                                    triggerHandshake(null, false);
+                                }
+                            }, 250));
+                        });
+                    }, 180));
+                });
+            }, initialDelay));
+        }
+
+        function revealDashboard(userEmail) {
+            const loginView = document.getElementById('loginView');
+            const dashboardView = document.getElementById('dashboardView');
+            const splineWrapper = document.getElementById('splineWrapper');
+            const userPill = document.getElementById('activeUserPill');
+
+            if (userPill) userPill.innerText = userEmail || DEMO_EMAIL;
+            if (loginView) {
+                loginView.style.display = 'none';
+                loginView.classList.remove('login-exit');
+            }
+            if (dashboardView) {
+                dashboardView.style.display = 'block';
+                dashboardView.classList.remove('dashboard-enter');
+                void dashboardView.offsetWidth; // trigger CSS entrance animation
+                dashboardView.classList.add('dashboard-enter');
+            }
+            if (splineWrapper) splineWrapper.style.display = 'block';
+            document.body.style.padding = '40px 20px';
+
+            if (splineLogoInterval) clearInterval(splineLogoInterval);
+            splineLogoInterval = setInterval(() => {
+                const viewer = document.querySelector('spline-viewer');
+                if (viewer && viewer.shadowRoot) {
+                    const logo = viewer.shadowRoot.querySelector('#logo');
+                    if (logo) { logo.remove(); clearInterval(splineLogoInterval); splineLogoInterval = null; }
+                }
+            }, 150);
+
+            connectWebSocket();
+            fetchBugs();
+        }
+
+        // Navigate from Login to Dashboard using real /api/auth/login + futuristic exit transition
+        async function triggerHandshake(event, isSocial = false) {
+            if (event) event.preventDefault();
+            if (loginInFlight) return;
+
+            cancelTypewriter(false);
+
+            const emailEl = document.getElementById('email');
+            const passEl = document.getElementById('password');
+            const errEl = document.getElementById('loginErrorMsg');
+            const hint = document.getElementById('loginStatusHint');
+            if (errEl) errEl.innerText = '';
+
+            const email = isSocial ? DEMO_EMAIL : (emailEl ? emailEl.value.trim() : '');
+            const password = isSocial ? DEMO_PASSWORD : (passEl ? passEl.value : '');
+
+            if (!email || !password) {
+                if (errEl) errEl.innerText = 'Please enter both email and password to continue.';
+                return;
             }
 
             const btn = document.getElementById('loginBtn');
             const text = document.getElementById('btnText');
             const spinner = document.getElementById('btnSpinner');
+            const demoBtn = document.getElementById('demoAutoLoginBtn');
 
-            // 1. Change button state to loading
-            text.innerText = "Authenticating Protocol...";
-            spinner.style.display = "block";
-            btn.style.pointerEvents = "none"; // Prevent double clicking
+            loginInFlight = true;
+            btn.classList.remove('granted');
+            btn.classList.add('authenticating');
+            btn.style.pointerEvents = 'none';
+            if (demoBtn) demoBtn.disabled = true;
+            text.innerText = 'Authenticating...';
+            spinner.style.display = 'block';
+            if (hint) hint.innerText = 'Verifying session credentials...';
 
-            // 2. Simulate server handshake delay (2.5 seconds), then route to dashboard
-            setTimeout(() => {
-                text.innerText = "Access Granted. Routing...";
-                spinner.style.borderTopColor = "#fff";
-                
-                setTimeout(() => {
-                    // Hide login, show dashboard
-                    document.getElementById('loginView').style.display = 'none';
-                    document.getElementById('dashboardView').style.display = 'block';
-                    
-                    const splineWrapper = document.getElementById('splineWrapper');
-                    if (splineWrapper) splineWrapper.style.display = 'block';
-                    
-                    document.body.style.padding = '40px 20px'; // Restore padding for dashboard
-                    
-                    // Forcefully remove Spline Logo watermark from shadow DOM (backup)
-                    const hideSplineLogo = setInterval(() => {
-                        const viewer = document.querySelector('spline-viewer');
-                        if (viewer && viewer.shadowRoot) {
-                            const logo = viewer.shadowRoot.querySelector('#logo');
-                            if (logo) { logo.remove(); clearInterval(hideSplineLogo); }
-                        }
-                    }, 100);
+            const startTs = Date.now();
+            try {
+                const res = await fetch('/api/auth/login', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ email, password })
+                });
+                const payload = await res.json().catch(() => ({}));
+                if (!res.ok || !payload.authenticated) {
+                    throw new Error(payload.error || 'Authentication failed.');
+                }
 
-                    // Connect to WebSocket STOMP endpoint for real-time live terminal streaming
-                    connectWebSocket();
+                // Ensure minimum ~600ms neon authenticating pulse for smooth UX
+                const elapsed = Date.now() - startTs;
+                const remaining = Math.max(0, 600 - elapsed);
+                await new Promise(resolve => registerTimer(setTimeout(resolve, remaining)));
 
-                    // Fetch bugs when entering dashboard
-                    fetchBugs();
-                }, 800);
+                sessionStorage.removeItem('buglens_just_logged_out');
+                btn.classList.remove('authenticating');
+                btn.classList.add('granted');
+                spinner.style.display = 'none';
+                text.innerText = 'Access Granted ✓';
+                if (hint) hint.innerText = 'Entering Bug Lens-Ai Dashboard...';
 
-            }, 2500);
+                // Smooth fade-and-scale exit on login card before revealing dashboard
+                registerTimer(setTimeout(() => {
+                    const loginView = document.getElementById('loginView');
+                    if (loginView) loginView.classList.add('login-exit');
+                    registerTimer(setTimeout(() => {
+                        loginInFlight = false;
+                        btn.classList.remove('granted');
+                        btn.style.pointerEvents = '';
+                        if (demoBtn) demoBtn.disabled = false;
+                        text.innerText = 'Sign In';
+                        revealDashboard(payload.email || email);
+                    }, 520));
+                }, 480));
+            } catch (err) {
+                loginInFlight = false;
+                btn.classList.remove('authenticating', 'granted');
+                btn.style.pointerEvents = '';
+                if (demoBtn) demoBtn.disabled = false;
+                spinner.style.display = 'none';
+                text.innerText = 'Sign In';
+                if (hint) hint.innerText = '';
+                if (errEl) errEl.innerText = err.message || 'Sign-in failed.';
+            }
+        }
+
+        async function handleLogout() {
+            clearAllAuthTimers();
+            stopJobTracking();
+            try {
+                await fetch('/api/auth/logout', { method: 'POST' });
+            } catch (e) {}
+
+            if (stompClient) {
+                try { stompClient.disconnect(); } catch (e) {}
+                stompClient = null;
+            }
+
+            // Prevent auto-typing immediately after explicit logout
+            sessionStorage.setItem('buglens_just_logged_out', '1');
+            autoLoginStarted = false;
+            typewriterCancelled = false;
+            loginInFlight = false;
+
+            const emailEl = document.getElementById('email');
+            const passEl = document.getElementById('password');
+            const hint = document.getElementById('loginStatusHint');
+            const errEl = document.getElementById('loginErrorMsg');
+            const btn = document.getElementById('loginBtn');
+            const text = document.getElementById('btnText');
+            const spinner = document.getElementById('btnSpinner');
+
+            if (emailEl) emailEl.value = '';
+            if (passEl) passEl.value = '';
+            if (errEl) errEl.innerText = '';
+            if (hint) hint.innerText = 'Signed out. Type manually or click "Demo Auto-Login".';
+            if (btn) { btn.classList.remove('authenticating', 'granted'); btn.style.pointerEvents = ''; }
+            if (text) text.innerText = 'Sign In';
+            if (spinner) spinner.style.display = 'none';
+
+            document.getElementById('dashboardView').style.display = 'none';
+            const splineWrapper = document.getElementById('splineWrapper');
+            if (splineWrapper) splineWrapper.style.display = 'none';
+            const loginView = document.getElementById('loginView');
+            if (loginView) {
+                loginView.classList.remove('login-exit');
+                loginView.style.display = 'flex';
+            }
+            document.body.style.padding = '0';
+        }
+
+        function bindManualOverrideListeners() {
+            ['email', 'password'].forEach(id => {
+                const el = document.getElementById(id);
+                if (!el) return;
+                el.addEventListener('pointerdown', () => cancelTypewriter(true));
+                el.addEventListener('keydown', () => cancelTypewriter(true));
+                el.addEventListener('keydown', (e) => {
+                    if (e.key === 'Enter') triggerHandshake(e, false);
+                });
+            });
+            window.addEventListener('beforeunload', () => {
+                clearAllAuthTimers();
+                stopJobTracking();
+            });
+        }
+
+        async function bootstrapAuthView() {
+            bindManualOverrideListeners();
+            try {
+                const res = await fetch('/api/auth/me');
+                const data = await res.json().catch(() => ({}));
+                if (res.ok && data.authenticated) {
+                    revealDashboard(data.email);
+                    return;
+                }
+            } catch (e) {}
+
+            // Always show login view first when unauthenticated
+            document.getElementById('loginView').style.display = 'flex';
+            document.getElementById('dashboardView').style.display = 'none';
+            document.body.style.padding = '0';
+
+            if (sessionStorage.getItem('buglens_just_logged_out') === '1') {
+                sessionStorage.removeItem('buglens_just_logged_out');
+                const hint = document.getElementById('loginStatusHint');
+                if (hint) hint.innerText = 'Signed out. Type manually or click "Demo Auto-Login".';
+                return;
+            }
+            // Initial page load: automatically run character-by-character typewriter auto-login after 400ms
+            startDemoAutoLogin(false);
         }
 
         let stompClient = null;
 
         function connectWebSocket() {
+            if (stompClient && stompClient.connected) return;
             const socket = new SockJS('/ws');
             stompClient = Stomp.over(socket);
             stompClient.debug = null; // Disable debug logging in console
@@ -2426,8 +2772,9 @@
             });
         });
 
-        // Reset body padding for login view initially
+        // Reset body padding for login view initially and bootstrap auth + typewriter flow
         document.body.style.padding = '0';
+        bootstrapAuthView();
 
         // --- INDUSTRY DIFFERENTIATORS LOGIC ---
         function switchDiffTab(tabId, btn, skipAutoLoad = false) {
